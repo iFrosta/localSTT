@@ -111,7 +111,7 @@ class App {
         const bool keep=cfg.value("copy_to_clipboard",false);
         if(target_matches(target)&&!modifiers_down()&&!chord_held()){
             if(cfg.value("delivery_method","typewrite")=="paste")sent=paste_text(target,text,!keep,cfg.value("paste_restore_delay_seconds",0.8));
-            else {size_t pos=0;while(pos<text.size()&&(!cancelled||!cancelled->load())){auto n=std::min(size_t(8),text.size()-pos);if(n&&text[pos+n-1]>=0xd800&&text[pos+n-1]<=0xdbff&&pos+n<text.size())++n;auto count=type_text(target,std::wstring_view(text).substr(pos,n),cfg.value("typewrite_interval_seconds",.001));pos+=count;if(count<n)break;}sent=pos==text.size();if(sent&&keep)clipboard_text(text);}
+            else {size_t pos=0;while(pos<text.size()&&(!cancelled||!cancelled->load())){auto n=std::min(size_t(512),text.size()-pos);if(n&&text[pos+n-1]>=0xd800&&text[pos+n-1]<=0xdbff&&pos+n<text.size())++n;auto count=type_text(target,std::wstring_view(text).substr(pos,n),cfg.value("typewrite_interval_seconds",.001));pos+=count;if(count<n)break;}sent=pos==text.size();if(sent&&keep)clipboard_text(text);}
         }
         if(!sent&&(!cancelled||!cancelled->load())){clipboard_text(text);notify("Focus changed or input blocked. Transcript copied to clipboard.");}
     }
@@ -141,7 +141,7 @@ class App {
                 };
                 io.correct=[this](std::wstring text){return service_.engine.correct(std::move(text));};
                 io.deliver=[s](std::wstring_view text)->size_t{if(s->cancel)return 0;if(!target_matches(s->target)){s->focus_lost=true;return 0;}if(s->focus_lost||modifiers_down()||chord_held())return 0;
-                    auto n=std::min(size_t(16),text.size());if(n<text.size()&&text[n-1]>=0xd800&&text[n-1]<=0xdbff)++n;return type_text(s->target,text.substr(0,n),s->config.value("typewrite_interval_seconds",.001));};
+                    auto n=std::min(size_t(128),text.size());if(n<text.size()&&text[n-1]>=0xd800&&text[n-1]<=0xdbff)++n;return type_text(s->target,text.substr(0,n),s->config.value("typewrite_interval_seconds",.001));};
                 s->live->run(io);if(s->cancel)return;
                 result.json=metadata;result.hypothesis.text=s->live->text();result.json["text"]=utf8(result.hypothesis.text);result.json["duration"]=s->recorder.duration();result.json["processing_time"]=processing;
                 if(s->live->delivered()<result.hypothesis.text.size()){
