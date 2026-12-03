@@ -1,0 +1,29 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -6805,4 +6805,6 @@
+     }
+
++    bool reuse_language_encoding = false;
++
+     // auto-detect language if not specified
+     if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
+@@ -6814,4 +6816,7 @@
+             return -3;
+         }
++        // Language detection just encoded offset zero into this state's cross-attention cache.
++        // Consume it once, only when transcription uses the same audio context.
++        reuse_language_encoding = params.offset_ms == 0 && params.audio_ctx == state->exp_n_audio_ctx;
+         state->lang_id = lang_id;
+         params.language = whisper_lang_str(lang_id);
+@@ -7014,5 +7019,10 @@
+
+         // encode audio features starting at offset seek
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        if (reuse_language_encoding) {
++            reuse_language_encoding = false;
++            if (params.abort_callback && params.abort_callback(params.abort_callback_user_data)) {
++                return -6;
++            }
++        } else if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+             WHISPER_LOG_ERROR("%s: failed to encode\n", __func__);
+             return -6;

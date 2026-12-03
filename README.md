@@ -10,6 +10,8 @@ is native C++: no Python, no virtual environment, no CUDA Toolkit at runtime.
 
 [Русская версия](README.ru.md)
 
+**macOS on Apple Silicon:** [Install the macOS menu bar app](macos/README.md#install-on-macos).
+
 ![The Hotkeys page of the settings window](docs/images/settings-hotkeys.png)
 
 ---
@@ -646,30 +648,9 @@ deletes the other's files, and the version number in `localstt\__init__.py` is s
 
 ## Does it run on macOS or Linux?
 
-**No — it is Windows-only today, and not by accident.** The parts that would have to be
-rewritten are the parts that make it what it is:
+Apple Silicon Macs can run the menu bar app in `macos/`. It uses whisper.cpp with Metal, captures the microphone with AVFoundation, and inserts text into the focused editor. The first release targets macOS 14 or later. [Installation and permissions](macos/README.md#install-on-macos)
 
-| What | Why it is Windows-only | What a port needs |
-| --- | --- | --- |
-| Typing the text | `SendInput` through `user32.dll` (`platform.cpp`) | macOS: `CGEventCreateKeyboardEvent`, plus Accessibility permission. Linux: `XTEST`, or `uinput` under Wayland |
-| Focus handling | `GetForegroundWindow` / `SetForegroundWindow`, to put the text back where it came from | macOS: `NSWorkspace` and the Accessibility API. Wayland: no equivalent, by design |
-| Global hotkeys | A low-level Windows keyboard hook (`main.cpp`); there is no Windows key on a Mac either | An event tap on macOS, evdev or a compositor protocol on Linux |
-| Tray icon, menus and settings | Win32 windows drawn in the Windows 11 Fluent style with GDI+ and DWM (`ui.cpp`) | A native menu bar item and window on macOS; the drawing does not transfer |
-| Autostart | A `.lnk` in the Startup folder | A `launchd` plist, or a `.desktop` autostart entry |
-| Voice commands | `.exe` / `.ps1` / `.vbs` paths, Store packages, the shell's Applications folder | A different launcher model entirely |
-| Microphone and audio files | `waveIn` and Media Foundation (`platform.cpp`) | Core Audio, ALSA or PipeWire; a decoding library |
-| **The engine** | **Nothing** — CTranslate2 is cross-platform C++ | This part would just work |
-
-**On Apple Silicon there is a second problem:** there is no CUDA. CTranslate2 has no Metal
-backend, so a Mac port would run on the CPU — usable on an M-series chip, but slower — or
-be rebuilt on something else: `whisper.cpp`, which has Metal and Core ML support, or MLX.
-That is a different recognition backend, not a port.
-
-Roughly: the recognition core (`engine.cpp`, `ct2.cpp`, `features.cpp`,
-`tokenizer.cpp`, `live_dictation.cpp`), the config, the dictionary, hotkey matching, the
-cleanup pass and the HTTP API carry over unchanged. `platform.cpp`, `ui.cpp`, the hook in
-`main.cpp` and the command runner are where the Windows calls live, and would each be
-rewritten per platform.
+The Windows application uses CTranslate2 and Win32. Linux support would require a desktop integration for microphone capture, shortcuts and text delivery.
 
 ---
 
