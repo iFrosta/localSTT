@@ -24,14 +24,15 @@ public:
     static Dictionary load(const fs::path& path);
     // Whether `current` is another file, or this one changed since it was read.
     bool stale(const fs::path& current) const;
-    // "Technical terms and names: ..." in the language-neutral form localstt uses, with
-    // the first `terms` terms.
-    std::string initial_prompt(std::size_t terms = std::numeric_limits<std::size_t>::max()) const;
+    // "Technical terms and names: ..." with the first `terms` terms. Russian gets a Russian
+    // lead-in: Whisper copies the prompt's style, and a Russian line with the names in
+    // Latin letters is what a Russian transcript full of English names should look like.
+    std::string initial_prompt(std::size_t terms = std::numeric_limits<std::size_t>::max(), std::string_view language = {}) const;
     // Characters past what Whisper will actually read, or 0.
     std::size_t prompt_overflow() const;
     // How many terms, from the top of the list, fit `budget` tokens as `count` measures
     // the prompt. The ones after that are left out.
-    std::size_t terms_that_fit(const std::function<std::size_t(const std::string&)>& count,
+    std::size_t terms_that_fit(const std::function<std::size_t(const std::string&)>& count, std::string_view language = {},
                                std::size_t budget = prompt_term_budget) const;
     // Replacements, longest phrase first, case-insensitive, on whole words only.
     std::wstring apply(std::wstring text) const;

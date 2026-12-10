@@ -30,7 +30,7 @@ Json http_json(const Json& cfg,const char* path,const Json* body=nullptr,int tim
 struct Engine::Impl {
     std::unique_ptr<Ct2Backend> ct2;
     Config& config; Json loaded=Json::object(),gpu=Json::object(); Dictionary dictionary;
-    mutable std::mutex mutex; HMODULE dll=nullptr,driver=nullptr; whisper_context* ctx=nullptr; std::string prompt; fs::path vad;
+    mutable std::mutex mutex; HMODULE dll=nullptr,driver=nullptr; whisper_context* ctx=nullptr; std::string prompt,russian_prompt; fs::path vad;
     std::string cuda_backend_name, cuda_selected_log, cuda_failed_log, cuda_weights_log;
     std::atomic<bool> cuda_selected{false}, cuda_failed{false}, cuda_weights{false}, capture_cuda_init{false};
 #define FN(name) decltype(&name) name##_fn=nullptr
@@ -43,7 +43,7 @@ struct Engine::Impl {
     // next dictation, not the next restart.
     void refresh_dictionary(){
         auto path=config.user_file(L"dictionary.json");if(!dictionary.stale(path))return;
-        dictionary=Dictionary::load(path);prompt=dictionary.initial_prompt();
+        dictionary=Dictionary::load(path);prompt=dictionary.initial_prompt();russian_prompt=dictionary.initial_prompt(SIZE_MAX,"ru");
         log("dictionary loaded: "+std::to_string(dictionary.term_count())+" terms, "+std::to_string(dictionary.replacement_count())+" replacements");
         // CTranslate2 measures the list in tokens and keeps the top of it; whisper.cpp keeps
         // the end of whatever prompt it is given, so there the first terms fall off.
@@ -183,7 +183,7 @@ Result Engine::transcribe(const std::vector<float>& audio,std::string language,i
     params.print_realtime=false;params.print_progress=false;params.print_timestamps=false;params.suppress_nst=true;
     // Terms first, then only as much of the committed text as still fits, so the text does
     // not push the terms out of the part of the prompt whisper.cpp reads.
-    auto prompt=p.prompt;if(!context.empty()){auto tail=wide(std::string(context));const size_t used=wide(prompt).size()+1,room=prompt_char_budget>used?prompt_char_budget-used:0;
+    auto prompt=language=="ru"?p.russian_prompt:p.prompt;if(!context.empty()){auto tail=wide(std::string(context));const size_t used=wide(prompt).size()+1,room=prompt_char_budget>used?prompt_char_budget-used:0;
         if(tail.size()>room){size_t cut=tail.size()-room;if(cut<tail.size()&&tail[cut]>=0xDC00&&tail[cut]<=0xDFFF)++cut;tail.erase(0,cut);}
         if(!tail.empty()){if(!prompt.empty())prompt+=' ';prompt+=utf8(tail);}} params.initial_prompt=prompt.empty()?nullptr:prompt.c_str();params.temperature_inc=0.2f;
     std::string vadpath=utf8(p.vad.wstring());params.vad=cfg.value("vad_filter",true)&&!words;params.vad_model_path=vadpath.c_str();

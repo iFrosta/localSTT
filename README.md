@@ -335,7 +335,9 @@ rather than the way they are written. `dictionary.json` addresses both:
   may take 160 of them and sits at the start of every 30-second window, ahead of the
   text already transcribed, so a long dictation does not push it out. Order the list
   by importance: terms past the budget are left out from the end, and the log names
-  how many when you cross the line.
+  how many when you cross the line. When Russian is being recognised the list is
+  introduced in Russian, which nudges Whisper to keep the names in Latin letters
+  inside Russian text.
 - `replacements` are applied to the transcript afterwards, longest phrase first. This is
   the reliable half. If a word comes out wrong every time, fix it here rather than
   hoping a longer term list will help.

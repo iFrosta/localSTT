@@ -12,7 +12,8 @@ public:
     Json health() const;
     Json gpu_info() const;
     // The dictionary's term list, re-encoded whenever dictionary.json changes and kept at
-    // the start of every window's prompt. Returns how many terms fit prompt_term_budget.
+    // the start of every window's prompt, with a Russian lead-in for Russian windows.
+    // Returns how many terms fit prompt_term_budget in both forms.
     std::size_t set_initial_prompt(const Dictionary& dictionary);
 private:
     struct Impl;std::unique_ptr<Impl> p_;

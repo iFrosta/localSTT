@@ -38,7 +38,7 @@ struct Vad {
 };
 }
 struct Ct2Backend::Impl {
-    Config& cfg;std::unique_ptr<ct::models::Whisper> model;std::unique_ptr<Tokenizer> tokenizer;Vad vad;Json metadata,gpu;std::vector<size_t> initial_prompt;fs::path vad_path;
+    Config& cfg;std::unique_ptr<ct::models::Whisper> model;std::unique_ptr<Tokenizer> tokenizer;Vad vad;Json metadata,gpu;std::vector<size_t> initial_prompt,russian_prompt;fs::path vad_path;
     Impl(Config& c):cfg(c){}
 };
 Ct2Backend::Ct2Backend(Config& c):p_(std::make_unique<Impl>(c)){}
@@ -62,8 +62,9 @@ void Ct2Backend::load(){
 // faster-whisper encodes the prompt with a leading space; so does this.
 std::size_t Ct2Backend::set_initial_prompt(const Dictionary& dictionary){
     auto encode=[&](const std::string& prompt){return prompt.empty()?std::vector<size_t>{}:p_->tokenizer->encode(" "+prompt);};
-    const auto fitted=dictionary.terms_that_fit([&](const std::string& prompt){return encode(prompt).size();});
-    p_->initial_prompt=encode(dictionary.initial_prompt(fitted));return fitted;
+    auto count=[&](const std::string& prompt){return encode(prompt).size();};
+    const auto fitted=std::min(dictionary.terms_that_fit(count),dictionary.terms_that_fit(count,"ru"));
+    p_->initial_prompt=encode(dictionary.initial_prompt(fitted));p_->russian_prompt=encode(dictionary.initial_prompt(fitted,"ru"));return fitted;
 }
 Json Ct2Backend::health() const {auto result=p_->metadata;result["status"]="ok";return result;}
 Json Ct2Backend::gpu_info() const{return p_->gpu;}
@@ -103,7 +104,7 @@ Result Ct2Backend::transcribe(const std::vector<float>& input,std::string langua
         ct::StorageView view({1,ct::dim_t(features.n_mels),3000},chunk);auto encoded=p.model->encode(view,false).get();if(stopped())break;
         if(language=="auto"){language=pick_language(p.model->detect_language(encoded)[0].get(),cfg.value("allowed_languages",Json::array()));out.json["language"]=language;}
         std::vector<size_t> start_sequence{sot,tok.id("<|"+language+"|>"),task},prompt;
-        if(auto context=window_prompt(p.initial_prompt,previous);!context.empty()){prompt.push_back(tok.id("<|startofprev|>"));prompt.insert(prompt.end(),context.begin(),context.end());}prompt.insert(prompt.end(),start_sequence.begin(),start_sequence.end());
+        if(auto context=window_prompt(language=="ru"?p.russian_prompt:p.initial_prompt,previous);!context.empty()){prompt.push_back(tok.id("<|startofprev|>"));prompt.insert(prompt.end(),context.begin(),context.end());}prompt.insert(prompt.end(),start_sequence.begin(),start_sequence.end());
         ct::models::WhisperOptions opts;opts.beam_size=beam?beam:cfg.value("beam_size",5);opts.return_scores=true;opts.return_no_speech_prob=true;
         ct::models::WhisperGenerationResult result;double avg=-100;float temperature=0;
         for(int attempt=0;attempt<=5&&!stopped();++attempt){temperature=attempt*.2f;if(attempt){opts.beam_size=1;opts.num_hypotheses=5;opts.sampling_topk=0;opts.sampling_temperature=temperature;}

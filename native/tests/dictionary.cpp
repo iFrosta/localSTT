@@ -90,10 +90,13 @@ int main(int argc, char** argv) {
         write_json(path, {{"terms", {"Claude", "Kimi", "tmux", "LocalSTT"}}});
         dictionary = Dictionary::load(path);
         const auto characters = [](const std::string& prompt) { return prompt.size(); };
-        check(dictionary.terms_that_fit(characters, 1000) == 4, "Everything fits a large budget");
-        check(dictionary.terms_that_fit(characters, dictionary.initial_prompt(2).size()) == 2 &&
+        check(dictionary.terms_that_fit(characters, {}, 1000) == 4, "Everything fits a large budget");
+        check(dictionary.terms_that_fit(characters, {}, dictionary.initial_prompt(2).size()) == 2 &&
               dictionary.initial_prompt(2) == "Technical terms and names: Claude, Kimi", "The first terms are kept");
-        check(dictionary.terms_that_fit(characters, 5) == 0 && dictionary.initial_prompt(0).empty(), "Nothing fits: no prompt");
+        check(dictionary.terms_that_fit(characters, {}, 5) == 0 && dictionary.initial_prompt(0).empty(), "Nothing fits: no prompt");
+        check(dictionary.initial_prompt(2, "ru") == "Термины и названия: Claude, Kimi" &&
+              dictionary.initial_prompt(2, "en") == dictionary.initial_prompt(2), "Russian lead-in for Russian only");
+        check(dictionary.terms_that_fit(characters, "ru", dictionary.initial_prompt(3, "ru").size()) == 3, "Fitted in the language asked for");
         check(window_prompt({1, 2}, {7, 8, 9}, 4) == std::vector<std::size_t>{1, 2, 8, 9}, "Terms first, newest text after");
         check(window_prompt({1, 2}, {}, 4) == std::vector<std::size_t>{1, 2} && window_prompt({}, {7, 8, 9}, 2) == std::vector<std::size_t>{8, 9},
               "Either part alone");
