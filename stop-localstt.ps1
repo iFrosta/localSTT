@@ -20,6 +20,9 @@ Get-CimInstance Win32_Process |
     ForEach-Object {
         try {
             Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop
+            # Stop-Process returns before Windows releases the executable; wait, so that copying a new
+            # LocalSTT.exe over it right after this script does not fail with "used by another process".
+            Wait-Process -Id $_.ProcessId -Timeout 15 -ErrorAction SilentlyContinue
             "Stopped LocalSTT process $($_.ProcessId)"
         } catch {
             "LocalSTT process $($_.ProcessId) was already stopped"
