@@ -306,9 +306,9 @@ Keep the cursor in the same field. If focus moves to another window, typing stop
 the full transcript is copied to the clipboard at the end. Otherwise live typing
 respects **Leave the transcript in the clipboard**.
 
-Settings reset scrolling when changing sections and keep Save/Discard visible.
-Background GPU checks, restarts and utility scripts do not create console windows;
-a script command can opt in with `"show_console": true`.
+Settings reset scrolling when changing sections; Save and Discard appear only while
+there are unsaved changes. Background GPU checks, restarts and utility scripts do not
+create console windows; a script command can opt in with `"show_console": true`.
 
 ## Dictionary
 
