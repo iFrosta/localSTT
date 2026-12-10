@@ -185,7 +185,7 @@ The launchers pass `--root` with their own folder, which is where `commands.json
 stop it with `.\stop-localstt.ps1` or `Exit` in the tray menu.
 
 The tray icon shows the state by colour: green ready, red recording or listening for a
-command, amber transcribing or cleaning up. Left-click opens Settings, right-click the menu.
+command, amber transcribing or cleaning up. A click on it, left or right, opens the menu.
 
 ---
 
@@ -224,7 +224,7 @@ pressed as one gesture. Bindings that do not overlap are unaffected.
 
 ## Settings
 
-Click the tray icon, or right-click it → `Settings`. Every field in `config.json` is
+Click the tray icon → `Settings`. Every field in `config.json` is
 here, grouped, with `Open config.json` at the bottom for the ones a UI should not pretend
 to own. Changing the model, compute type, recognition backend or API port needs a
 restart; everything else applies on save.
