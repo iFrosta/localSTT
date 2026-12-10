@@ -275,9 +275,12 @@ gigabyte of VRAM and some speed.
 
 Two ways to get the text into the focused field:
 
-- **Typewrite** (default) — sends the characters one at a time through `SendInput`.
-  Works in fields that refuse a paste, and needs no clipboard at all.
+- **Typewrite** (default, `Type as keystrokes`) — sends the characters as keystrokes
+  through `SendInput`. Works in fields that refuse a paste, and needs no clipboard at all.
 - **Paste** — puts the text on the clipboard and sends `Ctrl+V`. Instant for long text.
+
+Both deliver the transcript once the recording ends. For text that appears while you are
+still speaking, turn on [Type while speaking](#type-while-speaking).
 
 **The clipboard is left alone by default.** Typing needs no clipboard, so whatever you
 had copied is still there after dictating. Turn on `Leave the transcript in the

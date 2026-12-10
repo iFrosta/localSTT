@@ -143,6 +143,7 @@ class App {
                 io.deliver=[s](std::wstring_view text)->size_t{if(s->cancel)return 0;if(!target_matches(s->target)){s->focus_lost=true;return 0;}if(s->focus_lost||modifiers_down()||chord_held())return 0;
                     auto n=std::min(size_t(128),text.size());if(n<text.size()&&text[n-1]>=0xd800&&text[n-1]<=0xdbff)++n;return type_text(s->target,text.substr(0,n),s->config.value("typewrite_interval_seconds",.001));};
                 s->live->run(io);if(s->cancel)return;
+                log("live dictation: "+std::to_string(s->live->delivered())+" of "+std::to_string(s->live->text().size())+" characters typed live"+(s->focus_lost?"; focus moved to another window":""));
                 result.json=metadata;result.hypothesis.text=s->live->text();result.json["text"]=utf8(result.hypothesis.text);result.json["duration"]=s->recorder.duration();result.json["processing_time"]=processing;
                 if(s->live->delivered()<result.hypothesis.text.size()){
                     if(s->focus_lost){clipboard_text(result.hypothesis.text);notify("Focus changed. Full transcript copied to clipboard.");}
