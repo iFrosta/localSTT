@@ -347,6 +347,17 @@ dictation** — no restart. The shipped one is a starting point; replace it with
 vocabulary. An edited copy at `%APPDATA%\LocalSTT\dictionary.json` wins over the one in
 the folder, so `git pull` cannot overwrite it.
 
+To find your own vocabulary, let your dictation history propose it (it needs
+`Keep a history of dictations` on, and Python 3, for example in WSL):
+
+```powershell
+python3 suggest_dictionary_terms.py --term tmux --term Kimi
+```
+
+It lists the words Whisper already writes in Latin letters, and the Cyrillic forms that
+sound like a Latin word (`пиар` for PR, `коммит` for commit), each with a count. It
+writes nothing; pick what belongs in `terms` or `replacements` yourself.
+
 ---
 
 ## AI cleanup
