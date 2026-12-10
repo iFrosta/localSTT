@@ -86,7 +86,7 @@ foreach ($file in Get-ChildItem -LiteralPath $crtDirectory -File -Filter '*.dll'
 # The icon the notification identity points Windows at (see apply_shell_identity).
 Copy-Changed (Get-Item -LiteralPath (Join-Path $nativeRoot 'assets/localstt.ico')) (Join-Path $installDirectory 'localstt.ico')
 # Editable files are copied once: a portable install keeps the user's edits.
-foreach ($name in @('commands.json', 'dictionary.json', 'cleanup-prompt.txt')) {
+foreach ($name in @('commands.json', 'dictionary.json', 'cleanup-prompt.txt', 'dictionary-blocklist.txt')) {
     $destination = Join-Path $installDirectory $name
     if (-not (Test-Path -LiteralPath $destination)) {
         Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $destination

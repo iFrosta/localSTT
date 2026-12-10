@@ -101,6 +101,31 @@ int main(int argc, char** argv) {
         check(window_prompt({1, 2}, {}, 4) == std::vector<std::size_t>{1, 2} && window_prompt({}, {7, 8, 9}, 2) == std::vector<std::size_t>{8, 9},
               "Either part alone");
         check(window_prompt({1, 2, 3}, {7}, 2) == std::vector<std::size_t>{1, 2}, "Terms longer than the window are cut at its end");
+        // Removing from Settings: backed up, logged, blocked, the rest left as it was.
+        {
+            const auto state = root / "edit-state";
+            fs::create_directories(state);
+            write_text(root / "dictionary-blocklist.txt", "# shipped\nhaha*");
+            const auto file = state / "dictionary.json";
+            write_text(file, "{\"terms\": [\"Claude\", \"BE\", \"Kimi\"], \"auto_terms\": [\"BE\"], "
+                             "\"replacements\": {\"zz\": \"Z\", \"Клод\": \"Claude\", \"aa\": \"A\"}}");
+            check(remove_term(file, state, root, "BE"), "Automatic term removed");
+            auto data = read_json(file);
+            check(data["terms"] == Json::array({"Claude", "Kimi"}) && !data.contains("auto_terms"), "Only that term goes");
+            auto blocklist = read_text(state / "dictionary-blocklist.txt").value_or("");
+            check(blocklist == "# shipped\nhaha*\nbe\n", "Blocked in the user's copy of the shipped list");
+            check(!remove_term(file, state, root, "Nobody") && read_text(state / "dictionary-blocklist.txt")->ends_with("be\nnobody\n"),
+                  "An absent term is still blocked");
+            check(remove_replacement(file, state, "Клод") && !remove_replacement(file, state, "Клод"), "Replacement removed once");
+            auto text = read_text(file).value_or("");
+            check(text.find("\"zz\"") < text.find("\"aa\"") && text.find("Клод") == std::string::npos, "Key order kept");
+            auto changes = read_text(dictionary_changes(state)).value_or("");
+            check(changes.find("removed by you: BE (blocked)") != std::string::npos &&
+                  changes.find("removed replacement by you: Клод → Claude") != std::string::npos, "Changes logged");
+            std::size_t backups = 0;
+            for (auto& entry : fs::directory_iterator(state / "dictionary-backups")) backups += entry.path().extension() == ".json";
+            check(backups >= 1, "Backed up before writing");
+        }
         // Detection answers with a language the user allows, whatever ranks first overall.
         const std::vector<std::pair<std::string, float>> ranked{{"<|ja|>", .5f}, {"<|en|>", .3f}, {"<|ru|>", .2f}};
         check(pick_language(ranked, Json::array({"ru", "en", "auto"})) == "en", "Most likely allowed language");

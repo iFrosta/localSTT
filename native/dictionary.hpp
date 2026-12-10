@@ -67,6 +67,18 @@ bool is_hallucination(std::string_view utf8_segment);
 std::vector<std::size_t> window_prompt(const std::vector<std::size_t>& terms, const std::vector<std::size_t>& text,
                                        std::size_t window = prompt_token_window);
 
+// The files Settings -> Dictionary shares with the daily update (update_dictionary_terms.py),
+// all in the state folder beside the user's dictionary.json. The blocklist lists words the
+// update must never add; the user's copy is made from the shipped one when first needed.
+fs::path dictionary_blocklist(const fs::path& state, const fs::path& install);
+fs::path dictionary_changes(const fs::path& state);
+// Removes `term` from "terms" and "auto_terms", and blocks it so the daily update does not
+// add it back. dictionary.json is copied to dictionary-backups first and the change is
+// logged. False when the term was not there (it is blocked all the same).
+bool remove_term(const fs::path& dictionary, const fs::path& state, const fs::path& install, const std::string& term);
+// Removes the replacement for `phrase`, the same way. False when there was none.
+bool remove_replacement(const fs::path& dictionary, const fs::path& state, const std::string& phrase);
+
 // Language detection ranks every language Whisper knows. The answer is the most likely
 // one that allowed_languages lists, so Russian speech full of English names is never
 // decoded as Japanese. Codes may be bare ("ru") or tokens ("<|ru|>"). When the list

@@ -1,5 +1,6 @@
 #include "dictionary.hpp"
 #include <algorithm>
+#include <fstream>
 
 namespace localstt {
 namespace {
@@ -156,6 +157,83 @@ bool is_hallucination(std::wstring_view segment) {
 }
 bool is_hallucination(std::string_view utf8_segment) {
     try { return is_hallucination(std::wstring_view(wide(utf8_segment))); } catch (const std::exception&) { return false; }
+}
+
+namespace {
+using Ordered = nlohmann::ordered_json; // keeps the user's key order when the file is rewritten
+Ordered read_dictionary(const fs::path& path) {
+    auto text = read_text(path);
+    if (!text) throw std::runtime_error("Cannot read " + utf8(path.wstring()));
+    auto data = Ordered::parse(*text);
+    if (!data.is_object()) throw std::runtime_error(utf8(path.wstring()) + " is not a JSON object");
+    return data;
+}
+void note_change(const fs::path& state, const std::string& line) {
+    std::ofstream out(dictionary_changes(state), std::ios::binary | std::ios::app);
+    out << timestamp() << ' ' << line << '\n';
+}
+void save_dictionary(const fs::path& path, const fs::path& state, const Ordered& data) {
+    auto stamp = timestamp();
+    std::replace(stamp.begin(), stamp.end(), ':', '-');
+    const auto folder = state / L"dictionary-backups";
+    fs::create_directories(folder);
+    fs::copy_file(path, folder / ("dictionary-" + stamp + ".json"), fs::copy_options::overwrite_existing);
+    auto temp = path;
+    temp += L".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        out << data.dump(2) << '\n';
+        if (!out) throw std::runtime_error("Cannot write " + utf8(temp.wstring()));
+    }
+    if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        throw std::runtime_error("Cannot replace " + utf8(path.wstring()));
+}
+}
+
+fs::path dictionary_blocklist(const fs::path& state, const fs::path& install) {
+    const auto path = state / L"dictionary-blocklist.txt";
+    std::error_code error;
+    if (fs::exists(path, error)) return path;
+    fs::create_directories(state);
+    if (fs::exists(install / L"dictionary-blocklist.txt", error)) fs::copy_file(install / L"dictionary-blocklist.txt", path);
+    else std::ofstream(path, std::ios::binary) << "# Words the daily dictionary update must never add, one per line.\n";
+    return path;
+}
+
+fs::path dictionary_changes(const fs::path& state) { return state / L"dictionary-changes.log"; }
+
+bool remove_term(const fs::path& dictionary, const fs::path& state, const fs::path& install, const std::string& term) {
+    auto data = read_dictionary(dictionary);
+    bool found = false;
+    for (const char* key : {"terms", "auto_terms"}) {
+        if (!data.contains(key) || !data[key].is_array()) continue;
+        Ordered kept = Ordered::array();
+        for (const auto& item : data[key]) {
+            if (item.is_string() && item.get<std::string>() == term) found = true;
+            else kept.push_back(item);
+        }
+        data[key] = std::move(kept);
+    }
+    if (data.contains("auto_terms") && data["auto_terms"].empty()) data.erase("auto_terms");
+    if (found) save_dictionary(dictionary, state, data);
+    const auto blocklist = dictionary_blocklist(state, install);
+    auto existing = read_text(blocklist).value_or("");
+    std::ofstream out(blocklist, std::ios::binary | std::ios::app);
+    if (!existing.empty() && existing.back() != '\n') out << '\n';
+    out << utf8(lower(wide(term))) << '\n';
+    out.close();
+    note_change(state, "removed by you: " + term + " (blocked)");
+    return found;
+}
+
+bool remove_replacement(const fs::path& dictionary, const fs::path& state, const std::string& phrase) {
+    auto data = read_dictionary(dictionary);
+    if (!data.contains("replacements") || !data["replacements"].is_object() || !data["replacements"].contains(phrase)) return false;
+    const auto value = data["replacements"][phrase].is_string() ? data["replacements"][phrase].get<std::string>() : std::string();
+    data["replacements"].erase(phrase);
+    save_dictionary(dictionary, state, data);
+    note_change(state, "removed replacement by you: " + phrase + " → " + value);
+    return true;
 }
 
 std::string pick_language(const std::vector<std::pair<std::string, float>>& ranked, const Json& allowed) {
