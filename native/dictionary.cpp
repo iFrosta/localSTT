@@ -39,10 +39,24 @@ Dictionary Dictionary::load(const fs::path& path) {
 
 bool Dictionary::stale(const fs::path& current) const { return current != source_ || stamp(current) != stamp_; }
 
-std::string Dictionary::initial_prompt() const {
-    if (terms_.empty()) return {};
+std::string Dictionary::initial_prompt(std::size_t terms) const {
+    terms = std::min(terms, terms_.size());
+    if (!terms) return {};
     std::string prompt = "Technical terms and names: ";
-    for (std::size_t i = 0; i < terms_.size(); ++i) prompt += (i ? ", " : "") + terms_[i];
+    for (std::size_t i = 0; i < terms; ++i) prompt += (i ? ", " : "") + terms_[i];
+    return prompt;
+}
+
+std::size_t Dictionary::terms_that_fit(const std::function<std::size_t(const std::string&)>& count, std::size_t budget) const {
+    std::size_t fitted = 0;
+    while (fitted < terms_.size() && count(initial_prompt(fitted + 1)) <= budget) ++fitted;
+    return fitted;
+}
+
+std::vector<std::size_t> window_prompt(const std::vector<std::size_t>& terms, const std::vector<std::size_t>& text, std::size_t window) {
+    std::vector<std::size_t> prompt(terms.begin(), terms.begin() + std::min(terms.size(), window));
+    const auto room = std::min(window - prompt.size(), text.size());
+    prompt.insert(prompt.end(), text.end() - room, text.end());
     return prompt;
 }
 

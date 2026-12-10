@@ -85,6 +85,19 @@ int main(int argc, char** argv) {
         check(is_hallucination(std::string_view("\xd0\xa1\xd1\x83\xd0\xb1\xd1\x82\xd0\xb8\xd1\x82\xd1\x80\xd1\x8b \xd1\x81\xd0\xbe\xd0\xb7\xd0\xb4\xd0\xb0\xd0\xbb DimaTorzok")),
               "UTF-8 decoder output is checked");
         check(!is_hallucination(std::string_view("\xd0")), "A segment cut inside a UTF-8 sequence is kept");
+        // The term list takes what fits its budget from the top; the transcript fills the rest
+        // of a window's prompt and never pushes the terms out.
+        write_json(path, {{"terms", {"Claude", "Kimi", "tmux", "LocalSTT"}}});
+        dictionary = Dictionary::load(path);
+        const auto characters = [](const std::string& prompt) { return prompt.size(); };
+        check(dictionary.terms_that_fit(characters, 1000) == 4, "Everything fits a large budget");
+        check(dictionary.terms_that_fit(characters, dictionary.initial_prompt(2).size()) == 2 &&
+              dictionary.initial_prompt(2) == "Technical terms and names: Claude, Kimi", "The first terms are kept");
+        check(dictionary.terms_that_fit(characters, 5) == 0 && dictionary.initial_prompt(0).empty(), "Nothing fits: no prompt");
+        check(window_prompt({1, 2}, {7, 8, 9}, 4) == std::vector<std::size_t>{1, 2, 8, 9}, "Terms first, newest text after");
+        check(window_prompt({1, 2}, {}, 4) == std::vector<std::size_t>{1, 2} && window_prompt({}, {7, 8, 9}, 2) == std::vector<std::size_t>{8, 9},
+              "Either part alone");
+        check(window_prompt({1, 2, 3}, {7}, 2) == std::vector<std::size_t>{1, 2}, "Terms longer than the window are cut at its end");
         // Detection answers with a language the user allows, whatever ranks first overall.
         const std::vector<std::pair<std::string, float>> ranked{{"<|ja|>", .5f}, {"<|en|>", .3f}, {"<|ru|>", .2f}};
         check(pick_language(ranked, Json::array({"ru", "en", "auto"})) == "en", "Most likely allowed language");

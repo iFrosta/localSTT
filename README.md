@@ -331,9 +331,11 @@ rather than the way they are written. `dictionary.json` addresses both:
 
 - `terms` are given to the model as context, so it is likelier to spell them correctly.
   This is conditioning, not learning: Whisper's weights never change, and it remembers
-  nothing between dictations. Whisper reads about 220 tokens of prompt and silently
-  drops the rest, so a term list that keeps growing quietly stops working — the log says
-  so when you cross the line.
+  nothing between dictations. Whisper reads about 220 tokens of prompt; the term list
+  may take 160 of them and sits at the start of every 30-second window, ahead of the
+  text already transcribed, so a long dictation does not push it out. Order the list
+  by importance: terms past the budget are left out from the end, and the log names
+  how many when you cross the line.
 - `replacements` are applied to the transcript afterwards, longest phrase first. This is
   the reliable half. If a word comes out wrong every time, fix it here rather than
   hoping a longer term list will help.

@@ -1,5 +1,7 @@
 #pragma once
 #include "common.hpp"
+#include <functional>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -11,6 +13,10 @@ namespace localstt {
 // Whisper gives the prompt half of its 448-token window and silently drops the rest.
 // Roughly three characters per token for mixed Cyrillic and Latin, kept pessimistic.
 constexpr std::size_t prompt_char_budget = 600;
+// The same limit in tokens: 224 less <|startofprev|>. Whisper keeps the newest tokens.
+constexpr std::size_t prompt_token_window = 223;
+// The share of it the term list may take; the rest carries the text already transcribed.
+constexpr std::size_t prompt_term_budget = 160;
 
 class Dictionary {
 public:
@@ -18,10 +24,15 @@ public:
     static Dictionary load(const fs::path& path);
     // Whether `current` is another file, or this one changed since it was read.
     bool stale(const fs::path& current) const;
-    // "Technical terms and names: ..." in the language-neutral form localstt uses.
-    std::string initial_prompt() const;
+    // "Technical terms and names: ..." in the language-neutral form localstt uses, with
+    // the first `terms` terms.
+    std::string initial_prompt(std::size_t terms = std::numeric_limits<std::size_t>::max()) const;
     // Characters past what Whisper will actually read, or 0.
     std::size_t prompt_overflow() const;
+    // How many terms, from the top of the list, fit `budget` tokens as `count` measures
+    // the prompt. The ones after that are left out.
+    std::size_t terms_that_fit(const std::function<std::size_t(const std::string&)>& count,
+                               std::size_t budget = prompt_term_budget) const;
     // Replacements, longest phrase first, case-insensitive, on whole words only.
     std::wstring apply(std::wstring text) const;
     std::size_t term_count() const { return terms_.size(); }
@@ -49,6 +60,11 @@ std::string load_cleanup_prompt(const fs::path& path);
 bool is_hallucination(std::wstring_view segment);
 // The same for decoder output. A segment cut inside a UTF-8 sequence is never dropped.
 bool is_hallucination(std::string_view utf8_segment);
+
+// The prompt of one 30-second window: the pinned terms first, then as much of the text
+// already transcribed as still fits, newest last. Text never pushes the terms out.
+std::vector<std::size_t> window_prompt(const std::vector<std::size_t>& terms, const std::vector<std::size_t>& text,
+                                       std::size_t window = prompt_token_window);
 
 // Language detection ranks every language Whisper knows. The answer is the most likely
 // one that allowed_languages lists, so Russian speech full of English names is never

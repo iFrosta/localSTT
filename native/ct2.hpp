@@ -1,5 +1,6 @@
 #pragma once
 #include "engine.hpp"
+#include "dictionary.hpp"
 namespace localstt {
 class Ct2Backend {
 public:
@@ -10,8 +11,9 @@ public:
                       std::string_view committed_context = {});
     Json health() const;
     Json gpu_info() const;
-    // The dictionary's term list, re-encoded whenever dictionary.json changes.
-    void set_initial_prompt(const std::string& prompt);
+    // The dictionary's term list, re-encoded whenever dictionary.json changes and kept at
+    // the start of every window's prompt. Returns how many terms fit prompt_term_budget.
+    std::size_t set_initial_prompt(const Dictionary& dictionary);
 private:
     struct Impl;std::unique_ptr<Impl> p_;
 };

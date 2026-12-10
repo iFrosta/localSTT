@@ -43,9 +43,12 @@ struct Engine::Impl {
     // next dictation, not the next restart.
     void refresh_dictionary(){
         auto path=config.user_file(L"dictionary.json");if(!dictionary.stale(path))return;
-        dictionary=Dictionary::load(path);prompt=dictionary.initial_prompt();if(ct2)ct2->set_initial_prompt(prompt);
+        dictionary=Dictionary::load(path);prompt=dictionary.initial_prompt();
         log("dictionary loaded: "+std::to_string(dictionary.term_count())+" terms, "+std::to_string(dictionary.replacement_count())+" replacements");
-        if(auto overflow=dictionary.prompt_overflow())log("the term list is "+std::to_string(overflow)+" characters past what Whisper reads; the last terms are ignored. Move the rarely-spoken ones to replacements instead.");
+        // CTranslate2 measures the list in tokens and keeps the top of it; whisper.cpp keeps
+        // the end of whatever prompt it is given, so there the first terms fall off.
+        if(ct2){auto fitted=ct2->set_initial_prompt(dictionary);if(fitted<dictionary.term_count())log("only the first "+std::to_string(fitted)+" of "+std::to_string(dictionary.term_count())+" terms fit the "+std::to_string(prompt_term_budget)+" prompt tokens kept for them; the last "+std::to_string(dictionary.term_count()-fitted)+" are ignored. Move the rarely-spoken ones to replacements instead.");}
+        else if(auto overflow=dictionary.prompt_overflow())log("the term list is "+std::to_string(overflow)+" characters past what Whisper reads; the first terms are ignored. Move the rarely-spoken ones to replacements instead.");
     }
     ~Impl(){ if(ctx&&whisper_free_fn) whisper_free_fn(ctx); if(whisper_log_set_fn) whisper_log_set_fn([](ggml_log_level,const char* text,void*) { try { log(text); } catch (...) {} },nullptr); if(dll)FreeLibrary(dll); if(driver)FreeLibrary(driver); }
 };
@@ -178,7 +181,11 @@ Result Engine::transcribe(const std::vector<float>& audio,std::string language,i
     params.n_threads=std::clamp(int(std::thread::hardware_concurrency())/2,1,8); params.beam_search.beam_size=beams;params.greedy.best_of=1;
     params.language=language.c_str();params.no_context=true;params.token_timestamps=words;params.split_on_word=true;
     params.print_realtime=false;params.print_progress=false;params.print_timestamps=false;params.suppress_nst=true;
-    auto prompt=p.prompt;if(!context.empty()){if(!prompt.empty())prompt+=' ';prompt+=context;} params.initial_prompt=prompt.empty()?nullptr:prompt.c_str();params.temperature_inc=0.2f;
+    // Terms first, then only as much of the committed text as still fits, so the text does
+    // not push the terms out of the part of the prompt whisper.cpp reads.
+    auto prompt=p.prompt;if(!context.empty()){auto tail=wide(std::string(context));const size_t used=wide(prompt).size()+1,room=prompt_char_budget>used?prompt_char_budget-used:0;
+        if(tail.size()>room){size_t cut=tail.size()-room;if(cut<tail.size()&&tail[cut]>=0xDC00&&tail[cut]<=0xDFFF)++cut;tail.erase(0,cut);}
+        if(!tail.empty()){if(!prompt.empty())prompt+=' ';prompt+=utf8(tail);}} params.initial_prompt=prompt.empty()?nullptr:prompt.c_str();params.temperature_inc=0.2f;
     std::string vadpath=utf8(p.vad.wstring());params.vad=cfg.value("vad_filter",true)&&!words;params.vad_model_path=vadpath.c_str();
     if(params.vad&&!fs::exists(p.vad))throw std::runtime_error("VAD model is missing");
     if(cancel){params.abort_callback=[](void* user){return static_cast<std::atomic<bool>*>(user)->load();};params.abort_callback_user_data=cancel;}
