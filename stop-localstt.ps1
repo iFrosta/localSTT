@@ -13,6 +13,8 @@ try {
 Get-CimInstance Win32_Process |
     Where-Object {
         ($_.ExecutablePath -and $native -contains $_.ExecutablePath) -or
+        # A LocalSTT started as administrator hides its path from a non-elevated shell.
+        ((-not $_.ExecutablePath) -and ($_.Name -in @("LocalSTT.exe", "localstt-cli.exe"))) -or
         (($_.Name -in @("python.exe", "pythonw.exe")) -and
          ($_.CommandLine -like "*localstt.main*" -or $_.CommandLine -like "*$root*"))
     } |
@@ -25,6 +27,10 @@ Get-CimInstance Win32_Process |
             Wait-Process -Id $_.ProcessId -Timeout 15 -ErrorAction SilentlyContinue
             "Stopped LocalSTT process $($_.ProcessId)"
         } catch {
-            "LocalSTT process $($_.ProcessId) was already stopped"
+            if (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue) {
+                "Could not stop LocalSTT process $($_.ProcessId): it was probably started as administrator. Run this script from an administrator PowerShell."
+            } else {
+                "LocalSTT process $($_.ProcessId) was already stopped"
+            }
         }
     }
