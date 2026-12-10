@@ -239,6 +239,7 @@ restart; everything else applies on save.
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |
 | **Voice commands** | Every command with whether it works on this machine, and the timings |
 | **AI cleanup** | Which Ollama model, whether it fits in the VRAM left over, and a download button |
+| **Dictionary** | Every term and replacement in `dictionary.json`, each with a Remove button |
 | **History** | Off by default. On, every transcript is kept with its timestamp |
 | **Performance** | How long the last dictation and cleanup took |
 | **API** | Host and port |
@@ -357,6 +358,32 @@ python3 suggest_dictionary_terms.py --term tmux --term Kimi
 It lists the words Whisper already writes in Latin letters, and the Cyrillic forms that
 sound like a Latin word (`пиар` for PR, `коммит` for commit), each with a count. It
 writes nothing; pick what belongs in `terms` or `replacements` yourself.
+
+**Removing a word.** `Settings → Dictionary` lists every term and replacement with a
+Remove button. A removed term is also added to `%APPDATA%\LocalSTT\dictionary-blocklist.txt`,
+so the daily update below never adds it again. From a terminal the same is
+`python3 update_dictionary_terms.py --remove WORD` (or `--remove-replacement PHRASE`;
+`--list` shows both lists).
+
+### Daily update
+
+`update_dictionary_terms.py` keeps the term list in step with what you dictate. Once a
+day it reads the last 30 days of history and adds, after your own terms, Latin-script
+names that came up at least 5 times in at least 3 dictations: acronyms (`RPC`), words
+with digits or inner capitals (`USB3`, `SyncDev`) and names written with a capital in
+the middle of a sentence. Ordinary lower-case words, anything in the blocklist, and
+Latin spellings of a Russian word (`Zabral` for `забрал`) are skipped. Your own terms
+are never moved or removed; the ones it added are listed under `auto_terms` and go
+again once they are said less than twice in 30 days. Replacements are never added. A
+term goes in only if the whole list still fits the 160 prompt tokens kept for it, as
+the model's own tokenizer counts them, so the app never drops one.
+
+Before each write `dictionary.json` is copied to `dictionary-backups\`, and every
+change goes to `dictionary-changes.log`, both in `%APPDATA%\LocalSTT`. The app re-reads
+the file before each dictation, so nothing needs restarting. It runs in WSL (python3);
+`.\install-dictionary-update.ps1` schedules it daily at 13:00, a missed day runs at the
+next sign-in, and `.\install-dictionary-update.ps1 -Remove` turns it off.
+`python3 update_dictionary_terms.py --dry-run` shows what the next run would change.
 
 ---
 
