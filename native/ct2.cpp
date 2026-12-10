@@ -95,7 +95,7 @@ Result Ct2Backend::transcribe(const std::vector<float>& input,std::string langua
         const size_t count=std::min(size_t(3000),total_frames-seek);std::vector<float> chunk(features.n_mels*3000,0);
         for(size_t m=0;m<features.n_mels;++m)std::copy_n(features.data.begin()+m*features.frames+seek,count,chunk.begin()+m*3000);
         ct::StorageView view({1,ct::dim_t(features.n_mels),3000},chunk);auto encoded=p.model->encode(view,false).get();if(stopped())break;
-        if(language=="auto"){auto probabilities=p.model->detect_language(encoded)[0].get();if(probabilities.empty())throw std::runtime_error("Language detection returned no result");language=probabilities.front().first; if(language.starts_with("<|"))language=language.substr(2,language.size()-4);out.json["language"]=language;}
+        if(language=="auto"){language=pick_language(p.model->detect_language(encoded)[0].get(),cfg.value("allowed_languages",Json::array()));out.json["language"]=language;}
         std::vector<size_t> start_sequence{sot,tok.id("<|"+language+"|>"),task},prompt;
         if(!previous.empty()){prompt.push_back(tok.id("<|startofprev|>"));size_t n=std::min(size_t(223),previous.size());prompt.insert(prompt.end(),previous.end()-n,previous.end());}prompt.insert(prompt.end(),start_sequence.begin(),start_sequence.end());
         ct::models::WhisperOptions opts;opts.beam_size=beam?beam:cfg.value("beam_size",5);opts.return_scores=true;opts.return_no_speech_prob=true;

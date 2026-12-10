@@ -85,6 +85,12 @@ int main(int argc, char** argv) {
         check(is_hallucination(std::string_view("\xd0\xa1\xd1\x83\xd0\xb1\xd1\x82\xd0\xb8\xd1\x82\xd1\x80\xd1\x8b \xd1\x81\xd0\xbe\xd0\xb7\xd0\xb4\xd0\xb0\xd0\xbb DimaTorzok")),
               "UTF-8 decoder output is checked");
         check(!is_hallucination(std::string_view("\xd0")), "A segment cut inside a UTF-8 sequence is kept");
+        // Detection answers with a language the user allows, whatever ranks first overall.
+        const std::vector<std::pair<std::string, float>> ranked{{"<|ja|>", .5f}, {"<|en|>", .3f}, {"<|ru|>", .2f}};
+        check(pick_language(ranked, Json::array({"ru", "en", "auto"})) == "en", "Most likely allowed language");
+        check(pick_language(ranked, Json::array({"auto", "ru"})) == "ru", "auto in the list is not a language");
+        check(pick_language(ranked, Json::array({"auto"})) == "ja" && pick_language(ranked, Json()) == "ja", "No restriction");
+        check(pick_language({{"ja", .9f}}, Json::array({"ru"})) == "ja", "Nothing allowed was ranked: the top one");
         fs::remove_all(root);
         std::cout << "Dictionary, cleanup prompt and user file tests passed\n";
         return 0;

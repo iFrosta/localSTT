@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include <optional>
 #include <utility>
+#include <vector>
 
 // The text files a user edits to steer recognition and cleanup: dictionary.json and
 // cleanup-prompt.txt. Both are re-read when they change, so an edit takes effect on the
@@ -48,4 +49,10 @@ std::string load_cleanup_prompt(const fs::path& path);
 bool is_hallucination(std::wstring_view segment);
 // The same for decoder output. A segment cut inside a UTF-8 sequence is never dropped.
 bool is_hallucination(std::string_view utf8_segment);
+
+// Language detection ranks every language Whisper knows. The answer is the most likely
+// one that allowed_languages lists, so Russian speech full of English names is never
+// decoded as Japanese. Codes may be bare ("ru") or tokens ("<|ru|>"). When the list
+// names no language (only "auto", or nothing), the top one wins.
+std::string pick_language(const std::vector<std::pair<std::string, float>>& ranked, const Json& allowed);
 }

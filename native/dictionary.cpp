@@ -142,4 +142,21 @@ bool is_hallucination(std::wstring_view segment) {
 bool is_hallucination(std::string_view utf8_segment) {
     try { return is_hallucination(std::wstring_view(wide(utf8_segment))); } catch (const std::exception&) { return false; }
 }
+
+std::string pick_language(const std::vector<std::pair<std::string, float>>& ranked, const Json& allowed) {
+    const auto bare = [](std::string code) {
+        if (code.starts_with("<|") && code.ends_with("|>") && code.size() > 4) code = code.substr(2, code.size() - 4);
+        return code;
+    };
+    std::vector<std::string> wanted;
+    if (allowed.is_array())
+        for (const auto& item : allowed)
+            if (item.is_string() && item != "auto") wanted.push_back(item.get<std::string>());
+    for (const auto& [code, probability] : ranked) {
+        auto language = bare(code);
+        if (wanted.empty() || std::find(wanted.begin(), wanted.end(), language) != wanted.end()) return language;
+    }
+    if (ranked.empty()) throw std::runtime_error("Language detection returned no result");
+    return bare(ranked.front().first);
+}
 }

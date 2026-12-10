@@ -474,7 +474,8 @@ curl.exe -X POST http://127.0.0.1:7777/v1/audio/transcriptions `
   -F "response_format=json"
 ```
 
-`language=auto` определяет язык сам, `language=en` заставляет распознавать английский.
+`language=auto` определяет язык сам, но выбирает только из `allowed_languages` в
+`config.json` (по умолчанию `ru` и `en`), `language=en` заставляет распознавать английский.
 Либо через обёртку:
 
 ```powershell

@@ -263,6 +263,10 @@ works — add it to `allowed_languages` in `config.json` and it appears in the l
 "allowed_languages": ["auto", "en", "de", "es"]
 ```
 
+The same list bounds `auto`: detection answers with the most likely language the list
+names, so speech in Russian with English names is never taken for, say, Japanese. With
+only `auto` in the list, every language Whisper knows is possible.
+
 Turbo is a distilled model, so on some languages it is a little behind `large-v3`. If
 yours is one of them, switch the model in `Settings → General`; the trade is about a
 gigabyte of VRAM and some speed.
