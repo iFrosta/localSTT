@@ -57,6 +57,12 @@ class UpdateDictionaryTermsTests(unittest.TestCase):
         for prefix in update.PROMPT_PREFIXES:
             self.assertIn(f'"{prefix}"', source)
 
+    def test_prompt_says_each_term_once_like_the_app(self):
+        terms = ["Claude", "Claude Code", "git", "GitHub", "block", "block-engine", "CLAUDE", "Windows", "Windows Terminal"]
+        # The same case as native/tests/dictionary.cpp.
+        self.assertEqual(update.prompt_terms(terms), ["Claude Code", "git", "GitHub", "block", "block-engine", "Windows Terminal"])
+        self.assertEqual(update.prompt_terms(["Claude"]), ["Claude"])
+
     def test_real_tokenizer_matches_the_reference(self):
         path = ROOT / "native-install" / "models" / "ctranslate2" / "large-v3-turbo" / "tokenizer.json"
         if not path.exists():
@@ -84,9 +90,9 @@ class UpdateDictionaryTermsTests(unittest.TestCase):
         self.assertIn("would drop Claude", out)
         self.assertEqual(folder.data()["terms"], ["Kimi", "Claude"], "dry run writes nothing")
 
-        # "Technical terms and names: Kimi, BE, Tokyo3" is 10 words and marks; Windows needs 12.
+        # "Terms: Kimi, BE, Tokyo3" is 7 words and marks; Windows needs 9.
         update_budget = update.PROMPT_TERM_BUDGET
-        update.PROMPT_TERM_BUDGET = 11
+        update.PROMPT_TERM_BUDGET = 8
         try:
             code, out = folder.run()
         finally:

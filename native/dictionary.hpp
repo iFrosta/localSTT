@@ -15,8 +15,9 @@ namespace localstt {
 constexpr std::size_t prompt_char_budget = 600;
 // The same limit in tokens: 224 less <|startofprev|>. Whisper keeps the newest tokens.
 constexpr std::size_t prompt_token_window = 223;
-// The share of it the term list may take; the rest carries the text already transcribed.
-constexpr std::size_t prompt_term_budget = 160;
+// The share of it the term list may take; the rest (47 tokens, a sentence or so) carries
+// the text already transcribed into the next 30-second window.
+constexpr std::size_t prompt_term_budget = 176;
 
 class Dictionary {
 public:
@@ -24,9 +25,12 @@ public:
     static Dictionary load(const fs::path& path);
     // Whether `current` is another file, or this one changed since it was read.
     bool stale(const fs::path& current) const;
-    // "Technical terms and names: ..." with the first `terms` terms. Russian gets a Russian
-    // lead-in: Whisper copies the prompt's style, and a Russian line with the names in
-    // Latin letters is what a Russian transcript full of English names should look like.
+    // "Terms: ..." with the first `terms` terms. Russian gets a Russian lead-in: Whisper
+    // copies the prompt's style, and a Russian line with the names in Latin letters is what
+    // a Russian transcript full of English names should look like. A term that another
+    // one already holds as a whole word (Claude in Claude Code) is not repeated. The list
+    // keeps its commas: without them Whisper took the names for a heading and answered in
+    // capitals, and recognised fewer of them.
     std::string initial_prompt(std::size_t terms = std::numeric_limits<std::size_t>::max(), std::string_view language = {}) const;
     // Characters past what Whisper will actually read, or 0.
     std::size_t prompt_overflow() const;

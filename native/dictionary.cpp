@@ -43,8 +43,24 @@ bool Dictionary::stale(const fs::path& current) const { return current != source
 std::string Dictionary::initial_prompt(std::size_t terms, std::string_view language) const {
     terms = std::min(terms, terms_.size());
     if (!terms) return {};
-    std::string prompt = language == "ru" ? "Термины и названия: " : "Technical terms and names: ";
-    for (std::size_t i = 0; i < terms; ++i) prompt += (i ? ", " : "") + terms_[i];
+    std::vector<std::wstring> lowered;
+    for (std::size_t i = 0; i < terms; ++i) lowered.push_back(lower(wide(terms_[i])));
+    const auto inside = [](const std::wstring& term, const std::wstring& other) {
+        for (auto pos = other.find(term); pos != other.npos; pos = other.find(term, pos + 1))
+            if ((pos == 0 || !word_char(other[pos - 1])) && (pos + term.size() == other.size() || !word_char(other[pos + term.size()])))
+                return true;
+        return false;
+    };
+    std::string prompt = language == "ru" ? "Термины: " : "Terms: ";
+    bool first = true;
+    for (std::size_t i = 0; i < terms; ++i) {
+        bool repeated = false;
+        for (std::size_t j = 0; j < terms && !repeated; ++j)
+            repeated = lowered[i] == lowered[j] ? j < i : inside(lowered[i], lowered[j]);
+        if (repeated) continue;
+        prompt += (first ? "" : ", ") + terms_[i];
+        first = false;
+    }
     return prompt;
 }
 

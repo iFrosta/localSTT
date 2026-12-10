@@ -333,12 +333,13 @@ rather than the way they are written. `dictionary.json` addresses both:
 - `terms` are given to the model as context, so it is likelier to spell them correctly.
   This is conditioning, not learning: Whisper's weights never change, and it remembers
   nothing between dictations. Whisper reads about 220 tokens of prompt; the term list
-  may take 160 of them and sits at the start of every 30-second window, ahead of the
+  may take 176 of them and sits at the start of every 30-second window, ahead of the
   text already transcribed, so a long dictation does not push it out. Order the list
   by importance: terms past the budget are left out from the end, and the log names
   how many when you cross the line. When Russian is being recognised the list is
   introduced in Russian, which nudges Whisper to keep the names in Latin letters
-  inside Russian text.
+  inside Russian text. A term that another one holds as a whole word (`Claude` in
+  `Claude Code`) is not repeated in the prompt; both stay in the file.
 - `replacements` are applied to the transcript afterwards, longest phrase first. This is
   the reliable half. If a word comes out wrong every time, fix it here rather than
   hoping a longer term list will help.
@@ -375,7 +376,7 @@ the middle of a sentence. Ordinary lower-case words, anything in the blocklist, 
 Latin spellings of a Russian word (`Zabral` for `забрал`) are skipped. Your own terms
 are never moved or removed; the ones it added are listed under `auto_terms` and go
 again once they are said less than twice in 30 days. Replacements are never added. A
-term goes in only if the whole list still fits the 160 prompt tokens kept for it, as
+term goes in only if the whole list still fits the 176 prompt tokens kept for it, as
 the model's own tokenizer counts them, so the app never drops one.
 
 Before each write `dictionary.json` is copied to `dictionary-backups\`, and every

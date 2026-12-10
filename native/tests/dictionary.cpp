@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
                                             {"гит хаб", "GitHub"}}}});
         check(missing.stale(path), "A file that appeared is stale");
         auto dictionary = Dictionary::load(path);
-        check(dictionary.initial_prompt() == "Technical terms and names: Whisper, CUDA", "Language-neutral prompt");
+        check(dictionary.initial_prompt() == "Terms: Whisper, CUDA", "Language-neutral prompt");
         check(dictionary.term_count() == 2 && dictionary.replacement_count() == 4, "Counts");
         check(dictionary.apply(L"Kuda and docker compose up") == L"CUDA and Docker Compose up", "Longest phrase first, any case");
         check(dictionary.apply(L"kudalike pre-kuda kuda.") == L"kudalike pre-kuda CUDA.", "Whole words only, hyphen joins words");
@@ -92,11 +92,18 @@ int main(int argc, char** argv) {
         const auto characters = [](const std::string& prompt) { return prompt.size(); };
         check(dictionary.terms_that_fit(characters, {}, 1000) == 4, "Everything fits a large budget");
         check(dictionary.terms_that_fit(characters, {}, dictionary.initial_prompt(2).size()) == 2 &&
-              dictionary.initial_prompt(2) == "Technical terms and names: Claude, Kimi", "The first terms are kept");
+              dictionary.initial_prompt(2) == "Terms: Claude, Kimi", "The first terms are kept");
         check(dictionary.terms_that_fit(characters, {}, 5) == 0 && dictionary.initial_prompt(0).empty(), "Nothing fits: no prompt");
-        check(dictionary.initial_prompt(2, "ru") == "Термины и названия: Claude, Kimi" &&
+        check(dictionary.initial_prompt(2, "ru") == "Термины: Claude, Kimi" &&
               dictionary.initial_prompt(2, "en") == dictionary.initial_prompt(2), "Russian lead-in for Russian only");
         check(dictionary.terms_that_fit(characters, "ru", dictionary.initial_prompt(3, "ru").size()) == 3, "Fitted in the language asked for");
+        // A term another one holds as a whole word is said once; the file keeps both.
+        write_json(path, {{"terms", {"Claude", "Claude Code", "git", "GitHub", "block", "block-engine", "CLAUDE", "Windows", "Windows Terminal"}}});
+        dictionary = Dictionary::load(path);
+        check(dictionary.initial_prompt(std::numeric_limits<std::size_t>::max(), "ru") ==
+                  "Термины: Claude Code, git, GitHub, block, block-engine, Windows Terminal" && dictionary.term_count() == 9,
+              "Contained and repeated terms are left out of the prompt only");
+        check(dictionary.initial_prompt(1) == "Terms: Claude", "Only terms in the prompt count as containers");
         check(window_prompt({1, 2}, {7, 8, 9}, 4) == std::vector<std::size_t>{1, 2, 8, 9}, "Terms first, newest text after");
         check(window_prompt({1, 2}, {}, 4) == std::vector<std::size_t>{1, 2} && window_prompt({}, {7, 8, 9}, 2) == std::vector<std::size_t>{8, 9},
               "Either part alone");

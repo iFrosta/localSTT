@@ -40,9 +40,10 @@ from pathlib import Path
 import suggest_dictionary_terms as suggest
 
 HERE = Path(__file__).resolve().parent
-# These three mirror native/dictionary.hpp and dictionary.cpp; a test keeps them equal.
-PROMPT_TERM_BUDGET = 160
-PROMPT_PREFIXES = ("Термины и названия: ", "Technical terms and names: ")
+# These mirror native/dictionary.hpp and dictionary.cpp (Dictionary::initial_prompt); a
+# test keeps them equal.
+PROMPT_TERM_BUDGET = 176
+PROMPT_PREFIXES = ("Термины: ", "Terms: ")
 BLOCKLIST = "dictionary-blocklist.txt"
 CHANGES = "dictionary-changes.log"
 BACKUPS = "dictionary-backups"
@@ -113,11 +114,34 @@ def windows_to_wsl(path: str) -> Path:
     return Path(path)
 
 
+def word_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "_-"
+
+
+def inside(term: str, other: str) -> bool:
+    """Whether `term` is a whole word of `other` (Claude in Claude Code, not git in GitHub)."""
+    pos = other.find(term)
+    while pos != -1:
+        end = pos + len(term)
+        if (pos == 0 or not word_char(other[pos - 1])) and (end == len(other) or not word_char(other[end])):
+            return True
+        pos = other.find(term, pos + 1)
+    return False
+
+
+def prompt_terms(terms: list[str]) -> list[str]:
+    """The terms as the app writes them into the prompt: each said once."""
+    lowered = [t.lower() for t in terms]
+    return [t for i, t in enumerate(terms)
+            if not any(j < i if lowered[i] == other else inside(lowered[i], other) for j, other in enumerate(lowered) if j != i)]
+
+
 def prompt_tokens(tokenizer: Tokenizer, terms: list[str]) -> int:
     """The tokens the app's prompt takes, in whichever lead-in is longer."""
     if not terms:
         return 0
-    return max(len(tokenizer.encode(" " + prefix + ", ".join(terms))) for prefix in PROMPT_PREFIXES)
+    listed = ", ".join(prompt_terms(terms))
+    return max(len(tokenizer.encode(" " + prefix + listed)) for prefix in PROMPT_PREFIXES)
 
 
 # --- Files --------------------------------------------------------------------------------
