@@ -34,3 +34,23 @@ Get-CimInstance Win32_Process |
             }
         }
     }
+
+# Windows releases the executable file a moment after the process is gone (antivirus scans on close),
+# so copying a new build right after this script could still fail with "used by another process".
+# Wait until each executable can be opened for writing, up to 15 seconds.
+foreach ($exe in $native) {
+    if (-not (Test-Path $exe)) { continue }
+    $deadline = (Get-Date).AddSeconds(15)
+    while ($true) {
+        try {
+            [System.IO.File]::Open($exe, "Open", "ReadWrite", "None").Dispose()
+            break
+        } catch {
+            if ((Get-Date) -ge $deadline) {
+                "$exe is still in use; wait a moment before replacing it"
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
