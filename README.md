@@ -237,7 +237,7 @@ restart; everything else applies on save.
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |
 | **Voice commands** | Every command with whether it works on this machine, and the timings |
 | **AI cleanup** | Which Ollama model, whether it fits in the VRAM left over, and a download button |
-| **History** | Off by default. On, every transcript is kept with its timestamp; `Copy` on an entry, or a right-click on it, puts its full text on the clipboard |
+| **History** | Off by default. On, every transcript is kept with its timestamp, for as long as `Keep history for` says: 1, 3, 7 (the default), 14 or 30 days, or forever; `Copy` on an entry, or a right-click on it, puts its full text on the clipboard |
 | **Performance** | How long the last dictation and cleanup took |
 | **API** | Host and port |
 | **Health** | The full self-test, re-runnable |
@@ -558,7 +558,7 @@ Everything the app writes lives in `%APPDATA%\LocalSTT`, never in the install fo
 | `config.json` | Every setting |
 | `logs\localstt-native.log` | The application log |
 | `last-transcript.txt` | The most recent transcript |
-| `history.jsonl` | Dictation history, if you turn it on |
+| `history.jsonl` | Dictation history, if you turn it on; entries older than `Keep history for` (7 days by default) are deleted |
 | `command-history.jsonl` | What voice commands did |
 | `performance.json` | Timings for the last dictation |
 | `preflight.json` | The last self-test result |
@@ -686,7 +686,10 @@ rewritten per platform.
   `Settings → General → Check for updates`, or set `update_check_enabled` to `false`.
   Pulling an Ollama model is a third, and only when you ask for it.
 - Dictation history is **off** by default. With it on, every transcript is stored in
-  plain text in `%APPDATA%\LocalSTT\history.jsonl`.
+  plain text in `%APPDATA%\LocalSTT\history.jsonl` and deleted after 7 days
+  (`Settings → History → Keep history for`: 1 to 30 days, or forever). The cleanup runs
+  when LocalSTT starts, every hour and when the setting is saved, and it also clears
+  entries left over from a time history was on.
 - The clipboard is left alone by default.
 - Voice commands can only run what is listed in `commands.json`. Speech never executes an
   arbitrary shell command.

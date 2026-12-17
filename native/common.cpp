@@ -43,6 +43,34 @@ void write_json(const fs::path& p,const Json& j) {
     if(!MoveFileExW(temp.c_str(),p.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) throw std::runtime_error("Cannot replace "+utf8(p.wstring()));
 }
 void append_json(const fs::path& p,const Json& j) { std::lock_guard lock(file_mutex); fs::create_directories(p.parent_path()); std::ofstream f(p,std::ios::binary|std::ios::app); f<<j.dump()<<'\n'; if(!f) throw std::runtime_error("Cannot append history"); }
+std::optional<int> history_keep_days(const Json& config) {
+    auto value=config.value("history_keep",std::string("7d"));if(value=="forever")return std::nullopt;
+    size_t used=0;int days=0;try{days=std::stoi(value,&used);}catch(...){used=0;}
+    if(used==0||used+1!=value.size()||value.back()!='d'||days<1||days>3650)throw std::runtime_error("history_keep must be forever or 1d..3650d");
+    return days;
+}
+std::string history_cutoff(int days) {
+    SYSTEMTIME now; GetLocalTime(&now); FILETIME file; SystemTimeToFileTime(&now,&file);
+    ULARGE_INTEGER ticks{}; ticks.LowPart=file.dwLowDateTime; ticks.HighPart=file.dwHighDateTime;
+    ticks.QuadPart-=static_cast<ULONGLONG>(days)*24*3600*10000000ULL; file.dwLowDateTime=ticks.LowPart; file.dwHighDateTime=ticks.HighPart;
+    SYSTEMTIME t; FileTimeToSystemTime(&file,&t); char b[40]; sprintf_s(b,"%04u-%02u-%02uT%02u:%02u:%02u",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond); return b;
+}
+PruneResult prune_history(const fs::path& p,std::string_view cutoff) {
+    std::lock_guard lock(file_mutex); PruneResult result;
+    std::string content;{std::ifstream f(p,std::ios::binary);if(!f)return result;content.assign(std::istreambuf_iterator<char>(f),{});}
+    // A row's "ts" is timestamp(): fixed-width local ISO time, so text order is time order.
+    std::string kept;kept.reserve(content.size());size_t start=0;
+    while(start<content.size()){
+        size_t end=content.find('\n',start);size_t next=end==std::string::npos?content.size():end+1;std::string_view line(content.data()+start,next-start);start=next;
+        if(trim(line).empty()){kept+=line;continue;}
+        std::string ts;try{auto row=Json::parse(line);if(row.is_object()&&row.contains("ts")&&row["ts"].is_string())ts=row["ts"].get<std::string>();}catch(...){}
+        if(ts.size()>=19&&cutoff.size()>=19&&ts.compare(0,19,cutoff.substr(0,19))<0){++result.removed;result.bytes+=line.size();}else{++result.kept;kept+=line;}
+    }
+    if(!result.removed)return result;
+    auto temp=p;temp+=L".tmp";{std::ofstream f(temp,std::ios::binary|std::ios::trunc);f<<kept;if(!f)throw std::runtime_error("Cannot write history");}
+    if(!MoveFileExW(temp.c_str(),p.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Cannot replace "+utf8(p.wstring()));
+    return result;
+}
 void set_log_dir(const fs::path& p) { log_dir=p; fs::create_directories(p); }
 void log(std::string_view text) { std::lock_guard lock(file_mutex); if(!log_dir.empty()) { std::ofstream f(log_dir/L"localstt-native.log",std::ios::binary|std::ios::app); f<<timestamp()<<" "<<text<<'\n'; } }
 static Json defaults() { return {
@@ -50,7 +78,7 @@ static Json defaults() { return {
     {"language","auto"},{"allowed_languages",{"ru","en","auto"}},{"device","cuda"},{"compute_type","int8_float16"},
     {"vad_filter",true},{"beam_size",5},{"api_host","127.0.0.1"},{"api_port",7777},
     {"microphone",nullptr},{"sample_rate",16000},{"channels",1},{"input_normalize_peak",0.35},{"input_max_gain",25.0},
-    {"history_enabled",false},{"performance_tracking",true},
+    {"history_enabled",false},{"history_keep","7d"},{"performance_tracking",true},
     {"update_check_enabled",true},{"update_repository","iFrosta/localSTT"},{"update_check_interval_hours",24.0},{"ollama_base_url","http://127.0.0.1:11434"},{"ollama_model",nullptr},
     {"preferred_ollama_cleanup_models",{"qwen3:4b-instruct","qwen3:4b","qwen3:1.7b","qwen2.5:7b-instruct","qwen2.5:3b-instruct"}},
     {"ollama_timeout_seconds",20.0},{"paste_restore_delay_seconds",0.8},{"copy_to_clipboard",false},
@@ -82,6 +110,7 @@ static void validate(const Json& j) {
     if(j["device"]!="cuda" && j["device"]!="cpu") throw std::runtime_error("Device must be cuda or cpu");
     if(j["native_backend"]!="ctranslate2"&&j["native_backend"]!="whisper.cpp")throw std::runtime_error("Unknown native recognition backend");
     if(j["delivery_method"]!="paste"&&j["delivery_method"]!="typewrite") throw std::runtime_error("Invalid delivery method");
+    history_keep_days(j);
     for(const char* key:{"command_poll_seconds","command_min_audio_seconds","command_listen_timeout_seconds","command_silence_timeout_seconds","command_capture_silence_seconds","ollama_timeout_seconds","hotkey_tap_seconds","input_max_gain"})
         if(j[key].get<double>()<=0||j[key].get<double>()>3600) throw std::runtime_error(std::string("Out of range: ")+key);
     for(const char* key:{"hotkey_mode_grace_seconds","typewrite_interval_seconds","paste_restore_delay_seconds","command_silence_rms","input_normalize_peak"})

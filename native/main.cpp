@@ -84,6 +84,18 @@ class App {
     std::mutex status_mutex_,text_mutex_;Json status_={{"state","loading"},{"ready",false}};std::wstring last_;
     std::optional<std::string> matched_;KeyChord seen_;std::optional<Release> update_;bool bindings_logged_=false;
     bool pending_=false,started_press_=false;std::chrono::steady_clock::time_point pressed_;std::string pending_mode_;Target pending_target_{};bool restart_=false;
+    std::chrono::steady_clock::time_point history_pruned_{};std::optional<std::string> history_keep_;
+    // Dictation history older than history_keep is deleted on the first tick, hourly after
+    // that, and as soon as the setting changes. It runs whether history is on or off, so
+    // rows kept while it was on still expire. A few kilobytes of reading once an hour.
+    void prune_old_history(const Json& cfg){
+        auto keep=cfg.value("history_keep",std::string("7d"));auto now=std::chrono::steady_clock::now();
+        if(history_keep_==keep&&now-history_pruned_<std::chrono::hours(1))return;
+        history_keep_=keep;history_pruned_=now;
+        try{auto days=history_keep_days(cfg);if(!days)return;auto cutoff=history_cutoff(*days);auto r=prune_history(cfg_.state_dir/L"history.jsonl",cutoff);
+            if(r.removed){log("History: deleted "+std::to_string(r.removed)+" entries ("+std::to_string(r.bytes)+" bytes) older than "+cutoff+", kept "+std::to_string(r.kept));ui_.refresh_settings();}
+        }catch(const std::exception&e){log(std::string("History cleanup: ")+e.what());}
+    }
     void state(std::string value){std::lock_guard lock(status_mutex_);status_["state"]=value;status_["ready"]=ready_.load();}
     // Windows already writes "LocalSTT" across the top of the toast, so a title would
     // only repeat it. Errors keep one, because it changes how the line below is read.
@@ -207,7 +219,7 @@ class App {
     }
     void tick(){
         if(quitting_)return;if(session_&&session_->done){if(session_->worker.joinable())session_->worker.join();session_.reset();}
-        auto cfg=cfg_.snapshot();
+        auto cfg=cfg_.snapshot();prune_old_history(cfg);
         // Bindings follow config.json on every tick, so an edit applies without a restart.
         if(auto next=Bindings::from_config(cfg);!(next==bindings)||!bindings_logged_){
             bindings=std::move(next);auto chord=bindings.keys();for(unsigned i=0;i<chord_keys.size();++i){auto name=key_name(i);chord_keys[i]=name&&chord.contains(*name);}
