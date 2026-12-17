@@ -307,10 +307,22 @@ The switch saves immediately and applies to the next recording. Tap the dictatio
 shortcut (Ctrl+Win by default) to start and tap again to finish. Holding it still
 records, but delivery waits for modifiers to be released.
 
-Confirmed words are typed in small chunks while recording. This uses faster decoding
-and shorter context than transcription after Stop, so accuracy and punctuation can
-differ. Already typed text is never rewritten. Cancel stops future output and leaves
-text already typed in place. Cleanup dictation still waits for the complete recording.
+Text is typed a sentence at a time, about two seconds after you finish each one. The
+audio since the last typed sentence is decoded again about once a second, with the same
+model and beam as a normal dictation. A sentence is typed once two decodes in a row agree
+on it and a pause or more speech follows it. A sentence end is a period, question or
+exclamation mark, or, where Whisper leaves the period out, as it often does in Russian,
+a pause before a word that starts with a capital. That sentence's audio is then set
+aside, and the next one is decoded from its own start with the typed text as context,
+so the result stays as accurate as dictating it all at once. A sentence still going
+after 20 seconds is typed up to a pause at a comma. A pause of a second and a half types
+what has been said even without punctuation. Text already typed is never rewritten.
+While live dictation runs, the GPU decodes about half the time.
+`localstt-cli.exe --simulate-live FILE` plays a recording through live dictation in
+real time and reports what would be typed and when, for comparing with `--transcribe`.
+
+Cancel stops future output and leaves text already typed in place. Cleanup dictation
+still waits for the complete recording.
 
 Keep the cursor in the same field. If focus moves to another window, typing stops;
 the full transcript is copied to the clipboard at the end. Otherwise live typing
@@ -627,7 +639,7 @@ matching model already in the Hugging Face cache instead of downloading it again
 ## How it is built
 
 One C++20 program, built twice: `LocalSTT.exe` without a console for the tray, and
-`localstt-cli.exe` with one for scripts (`--transcribe`, `--serve`, `--self-test`,
+`localstt-cli.exe` with one for scripts (`--transcribe`, `--simulate-live`, `--serve`, `--self-test`,
 `--devices`, `--cleanup-model`; `--help` lists them). The sources are in `native\`:
 
 | File | What |

@@ -14,6 +14,9 @@ bool modifiers_down();
 // Returns UTF-16 code units actually sent. Never changes the foreground window.
 std::size_t type_text(Target target, std::wstring_view text, double interval_seconds);
 bool clipboard_text(std::wstring_view text);
+// Seconds of silence at the end of 16 kHz samples: trailing 50 ms windows whose RMS stays
+// below threshold, counted up to max_seconds.
+double tail_silence(const float* samples, std::size_t count, double threshold, double max_seconds);
 bool paste_text(Target target, std::wstring_view text, bool restore, double delay_seconds);
 
 class Recorder {

@@ -357,22 +357,25 @@ std::vector<float> Recorder::snapshot(double offset, double max_seconds) const {
     return result;
 }
 
-double Recorder::tail_silence(double threshold, double max_seconds) const {
+double tail_silence(const float* samples, std::size_t count, double threshold, double max_seconds) {
     if (!std::isfinite(threshold) || !std::isfinite(max_seconds) || max_seconds <= 0) return 0;
-    std::lock_guard lock(impl_->samples_mutex);
-    if (!impl_->error.empty()) throw std::runtime_error(impl_->error);
     constexpr std::size_t window = sample_rate / 20; // 50 ms RMS, matching the Python implementation.
-    const auto limit = static_cast<std::size_t>(std::min(max_seconds * sample_rate,
-                                                       static_cast<double>(impl_->samples.size())));
+    const auto limit = static_cast<std::size_t>(std::min(max_seconds * sample_rate, static_cast<double>(count)));
     std::size_t silent = 0;
     while (silent + window <= limit) {
         double energy = 0;
-        const auto end = impl_->samples.size() - silent;
-        for (std::size_t i = end - window; i < end; ++i) energy += impl_->samples[i] * impl_->samples[i];
+        const auto end = count - silent;
+        for (std::size_t i = end - window; i < end; ++i) energy += samples[i] * samples[i];
         if (std::sqrt(energy / window) >= threshold) break;
         silent += window;
     }
     return static_cast<double>(silent) / sample_rate;
+}
+
+double Recorder::tail_silence(double threshold, double max_seconds) const {
+    std::lock_guard lock(impl_->samples_mutex);
+    if (!impl_->error.empty()) throw std::runtime_error(impl_->error);
+    return localstt::tail_silence(impl_->samples.data(), impl_->samples.size(), threshold, max_seconds);
 }
 
 Json Recorder::devices() {

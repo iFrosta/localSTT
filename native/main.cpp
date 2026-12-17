@@ -44,6 +44,28 @@ LRESULT CALLBACK keyboard(int code,WPARAM wp,LPARAM lp){
         }
     }}return CallNextHookEx(nullptr,code,wp,lp);
 }
+// A live window from samples just captured, with how long the speaker has been silent at the
+// end of what has been heard so far (the pause flag is LiveDictation::pause_seconds of it).
+AudioWindow live_window(std::vector<float> samples,bool reached_tail,double silence_rms){
+    const double silence=reached_tail?tail_silence(samples.data(),samples.size(),silence_rms,LiveDictation::long_pause_seconds+.1):0;
+    return {std::move(samples),16000,silence>=LiveDictation::pause_seconds,reached_tail,silence,silence_rms};
+}
+struct LiveStats{double processing=0;int decodes=0;Json metadata;};
+// Recognition for live dictation, shared by the tray session and --simulate-live so that the
+// simulation measures what the app runs. The committed text is the decoder's context, and a
+// language detected once stays for the rest of the dictation.
+void live_recognition(LiveIO& io,Service& service,LiveDictation& live,std::string language,std::atomic<bool>* cancel,std::shared_ptr<LiveStats> stats){
+    auto chosen=std::make_shared<std::string>(std::move(language));
+    io.recognize=[&service,&live,cancel,stats,chosen](const AudioWindow& a){
+        const auto& committed=live.text();size_t begin=committed.size()>2000?committed.size()-2000:0;
+        if(begin<committed.size()&&committed[begin]>=0xDC00&&committed[begin]<=0xDFFF)++begin;
+        auto context=utf8(std::wstring_view(committed).substr(begin));auto& language=*chosen;
+        auto r=service.transcribe(a.mono,language,LiveDictation::beam,true,false,cancel,context);
+        if((language.empty()||language=="auto")&&!r.hypothesis.text.empty())language=r.json.value("language",language);
+        stats->processing+=r.json.value("processing_time",0.0);++stats->decodes;stats->metadata=r.json;return r.hypothesis;
+    };
+    io.correct=[&service](std::wstring text){return service.engine.correct(std::move(text));};
+}
 class Api {
     httplib::Server server_;std::thread thread_;Service& service_;std::atomic<bool>& ready_;
 public:
@@ -138,25 +160,15 @@ class App {
         try{
             Result result;
             if(s->mode=="dictation"&&s->config.value("live_dictation",false)){
-                double processing=0;Json metadata=service_.engine.health();
-                LiveIO io;
-                io.capture=[s](double offset,double maximum){auto samples=s->recorder.snapshot(offset,maximum);bool tail=samples.size()<size_t(maximum*16000);return AudioWindow{std::move(samples),16000,s->recorder.tail_silence(s->config.value("command_silence_rms",.008),1)>=.65,tail};};
-                std::string live_language=s->config.value("language","auto");
-                io.recognize=[&,s](const AudioWindow& a){
-                    const auto& committed=s->live->text();
-                    size_t begin=committed.size()>2000?committed.size()-2000:0;
-                    if(begin<committed.size()&&committed[begin]>=0xDC00&&committed[begin]<=0xDFFF)++begin;
-                    auto context=utf8(std::wstring_view(committed).substr(begin));
-                    auto r=service_.transcribe(a.mono,live_language,1,true,false,&s->cancel,context);
-                    if((live_language.empty()||live_language=="auto")&&!r.hypothesis.text.empty())live_language=r.json.value("language",live_language);
-                    processing+=r.json.value("processing_time",0.0);metadata=r.json;return r.hypothesis;
-                };
-                io.correct=[this](std::wstring text){return service_.engine.correct(std::move(text));};
+                auto stats=std::make_shared<LiveStats>();stats->metadata=service_.engine.health();
+                LiveIO io;const double rms=s->config.value("command_silence_rms",.008);
+                io.capture=[s,rms](double offset,double maximum){auto samples=s->recorder.snapshot(offset,maximum);bool tail=samples.size()<size_t(maximum*16000);return live_window(std::move(samples),tail,rms);};
+                live_recognition(io,service_,*s->live,s->config.value("language","auto"),&s->cancel,stats);
                 io.deliver=[s](std::wstring_view text)->size_t{if(s->cancel)return 0;if(!target_matches(s->target)){s->focus_lost=true;return 0;}if(s->focus_lost||modifiers_down()||chord_held())return 0;
                     auto n=std::min(size_t(128),text.size());if(n<text.size()&&text[n-1]>=0xd800&&text[n-1]<=0xdbff)++n;return type_text(s->target,text.substr(0,n),s->config.value("typewrite_interval_seconds",.001));};
                 s->live->run(io);if(s->cancel)return;
                 log("live dictation: "+std::to_string(s->live->delivered())+" of "+std::to_string(s->live->text().size())+" characters typed live"+(s->focus_lost?"; focus moved to another window":""));
-                result.json=metadata;result.hypothesis.text=s->live->text();result.json["text"]=utf8(result.hypothesis.text);result.json["duration"]=s->recorder.duration();result.json["processing_time"]=processing;
+                result.json=stats->metadata;result.hypothesis.text=s->live->text();result.json["text"]=utf8(result.hypothesis.text);result.json["duration"]=s->recorder.duration();result.json["processing_time"]=stats->processing;
                 if(s->live->delivered()<result.hypothesis.text.size()){
                     if(s->focus_lost){clipboard_text(result.hypothesis.text);notify("Focus changed. Full transcript copied to clipboard.");}
                     else deliver(s->target,result.hypothesis.text.substr(s->live->delivered()),s->config,&s->cancel);
@@ -260,16 +272,32 @@ public:
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}
 int entry(int argc,wchar_t** argv){
     std::map<std::wstring,std::wstring> options;for(int i=1;i<argc;++i){std::wstring key=argv[i];if(!key.starts_with(L"--"))throw std::runtime_error("Unknown argument");options[key]=(i+1<argc&&!std::wstring(argv[i+1]).starts_with(L"--"))?argv[++i]:L"";}
-    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
+    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
     if(options.contains(L"--version")){std::cout<<"LocalSTT "<<version<<" (native, CTranslate2 4.8.2; no Python)\n";return 0;}
     fs::path state=options.contains(L"--state-dir")?fs::path(options[L"--state-dir"]):default_state();
     fs::path root=options.contains(L"--root")?fs::path(options[L"--root"]):executable_dir();fs::create_directories(state);set_log_dir(state/L"logs");Config cfg(state,root);
     Json override=Json::object();if(options.contains(L"--port"))override["api_port"]=std::stoi(options[L"--port"]);if(options.contains(L"--language"))override["language"]=utf8(options[L"--language"]);if(options.contains(L"--model-path"))override["native_model_path"]=utf8(options[L"--model-path"]);if(options.contains(L"--beam-size"))override["beam_size"]=std::stoi(options[L"--beam-size"]);if(!override.empty())cfg.update(override);
     if(options.contains(L"--devices")){std::cout<<Recorder::devices().dump(2)<<'\n';return 0;}
     if(options.contains(L"--microphone-test")){Recorder recorder;recorder.start(cfg.snapshot());Sleep(500);recorder.stop();double seconds=recorder.duration();std::cout<<Json({{"microphone_ok",seconds>.1},{"captured_seconds",seconds}}).dump()<<'\n';return seconds>.1?0:1;}
-    if(options.contains(L"--transcribe")||options.contains(L"--serve")||options.contains(L"--self-test")||options.contains(L"--cleanup-model")){
+    if(options.contains(L"--simulate-live")||options.contains(L"--transcribe")||options.contains(L"--serve")||options.contains(L"--self-test")||options.contains(L"--cleanup-model")){
         Service s(cfg);s.engine.load();
         if(options.contains(L"--cleanup-model")){auto rec=s.cleanup_recommendation();std::string model=utf8(options[L"--cleanup-model"]);if(model.empty())model=rec["best_installed"].is_string()?rec["best_installed"].get<std::string>():rec.value("pull","");if(model.empty())throw std::runtime_error("No cleanup model could be selected");if(options.contains(L"--pull")||options.contains(L"--apply")){Json change={{"ollama_model",model}};if(options.contains(L"--timeout"))change["ollama_timeout_seconds"]=std::stod(options[L"--timeout"]);if(options.contains(L"--pull"))s.pull_cleanup(model);cfg.update(change);}rec["selected"]=model;std::cout<<rec.dump(2)<<'\n';return 0;}
+        if(options.contains(L"--simulate-live")){
+            // Live dictation on a recording played at real speed: the same LiveDictation and
+            // recognition as the tray app, on this GPU, with typing replaced by a log of what
+            // would be typed and when. For judging live mode against --transcribe.
+            const auto audio=decode_audio(options[L"--simulate-live"]);const double seconds=double(audio.size())/16000,rms=cfg.snapshot().value("command_silence_rms",.008);
+            LiveDictation live;auto stats=std::make_shared<LiveStats>();LiveIO io;live_recognition(io,s,live,cfg.snapshot().value("language","auto"),nullptr,stats);
+            const auto began=std::chrono::steady_clock::now();auto elapsed=[&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();};
+            auto heard=[&]{return std::min(audio.size(),size_t(elapsed()*16000));};
+            io.capture=[&](double offset,double maximum){const size_t available=heard(),from=std::min(available,size_t(offset*16000)),to=std::min(available,from+size_t(maximum*16000));
+                return live_window(std::vector<float>(audio.begin()+from,audio.begin()+to),to==available,rms);};
+            Json typed=Json::array();io.deliver=[&](std::wstring_view text){typed.push_back({{"at",elapsed()},{"heard",double(heard())/16000},{"committed_to",live.offset()},{"spoken_to",live.spoken()},{"text",utf8(text)}});return text.size();};
+            std::thread speaker([&]{while(elapsed()<seconds)Sleep(10);live.stop();});
+            live.run(io);speaker.join();
+            Json out={{"file",utf8(options[L"--simulate-live"])},{"audio_seconds",seconds},{"finished_at",elapsed()},{"text",utf8(live.text())},{"typed",typed},{"decodes",stats->decodes},{"processing_seconds",stats->processing},{"beam",LiveDictation::beam}};
+            auto text=out.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;
+        }
         if(options.contains(L"--transcribe")){auto r=s.transcribe(decode_audio(options[L"--transcribe"]));if(options.contains(L"--cleanup"))r.json["text"]=s.cleanup(r.json.value("text",""));auto text=r.json.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;}
         if(options.contains(L"--self-test")){auto r=s.preflight();Commands commands(cfg);r["commands"]=commands.statuses();write_json(state/L"preflight.json",r);std::cout<<r.dump(2)<<'\n';return r.value("ok",false)?0:1;}
         std::atomic<bool> ready=true;Api api(s,ready);if(!api.start(cfg.snapshot()))throw std::runtime_error("API port is busy");std::cout<<s.engine.health().dump()<<std::endl;
