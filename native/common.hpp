@@ -38,6 +38,8 @@ struct PruneResult { std::size_t removed = 0, kept = 0; std::uintmax_t bytes = 0
 // lock append_json takes, and replaces the file in one move. Rows without a readable
 // "ts" are kept: what cannot be dated is not deleted. Untouched when nothing expires.
 PruneResult prune_history(const fs::path& path, std::string_view cutoff);
+// Every setting with its default, before config.json is applied.
+Json default_config();
 void log(std::string_view text);
 void set_log_dir(const fs::path& path);
 class Config {

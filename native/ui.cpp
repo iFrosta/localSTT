@@ -4,6 +4,7 @@
 #include "updates.hpp"
 #include "platform.hpp"
 #include "dictionary.hpp"
+#include "settings_fields.hpp"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -71,40 +72,15 @@ enum : int { nav_id=100, save_id=101, close_id=102, refresh_id=103, startup_id=1
     term_remove_id=5000, replacement_remove_id=6000, field_id=1000,
     // Settings -> History: one Copy button per entry.
     copy_id=7000 };
-struct Field {
-    const char* key; const wchar_t* label; const char* kind;
-    double minimum=0, maximum=1e9;
-    const wchar_t* options=L"";
-    const wchar_t* description=L"";
-};
 enum Section : int { general_section, audio_section, hotkeys_section, delivery_section, commands_section, cleanup_section,
     dictionary_section, history_section, performance_section, api_section, health_section, advanced_section };
 const std::vector<std::wstring> section_names = {L"General",L"Audio",L"Hotkeys",L"Delivery",L"Voice commands",L"AI cleanup",L"Dictionary",L"History",L"Performance",L"API",L"Health",L"Advanced"};
 const std::vector<wchar_t> section_icons={0xe713,0xe720,0xe8d7,0xe765,0xe90a,0xe945,0xe82d,0xe81c,0xe916,0xe774,0xe95e,0xe115};
-const std::vector<std::vector<Field>> fields = {
-    {{"model",L"Whisper model","choice",0,0,L"large-v3-turbo|large-v3|medium",L"Larger models are more accurate and need more VRAM. Restart required."},{"compute_type",L"Compute type","choice",0,0,L"float16|int8_float16|int8|float32",L"int8_float16 halves the memory the weights take. Restart required."},{"language",L"Language","choice",0,0,L"ru|en|auto",L"Language Whisper is told to expect."},{"beam_size",L"Beam size","int",1,20,L"",L"Higher is slightly more accurate and slower."},{"vad_filter",L"Voice activity filter","bool",0,0,L"",L"Drops silence before transcription."},{"update_check_enabled",L"Check for updates","bool",0,0,L"",L"Asks GitHub once a day whether a newer release exists. One request, and nothing about this machine is sent, but GitHub does see that it was made."}},
-    {{"native_microphone",L"Microphone","microphone",-1,65535,L"",L"Choose an input device, or use the Windows default."},{"sample_rate",L"Sample rate","int",16000,16000,L"",L"Whisper uses 16000 Hz mono audio."},{"input_normalize_peak",L"Normalise peak","number",0,1,L"",L"Quiet microphones are amplified up to this peak. 0 disables it."},{"input_max_gain",L"Maximum gain","number",1,100,L"",L"Ceiling for that amplification."}},
-    {{"hotkey_dictation",L"Dictation","hotkey",0,0,L"",L"Hold to talk, or tap to start and tap again to stop. Whichever chord started a recording, any of them stops it."},{"hotkey_cleanup",L"Dictation with cleanup","hotkey",0,0,L"",L"Runs the transcript through the local Ollama model before delivering it."},{"hotkey_command",L"Voice command","hotkey",0,0,L"",L"Nothing is typed; what was said is matched against commands.json."},{"cancel_on_escape",L"A key cancels a recording","bool",0,0,L"",L"Nothing is transcribed, delivered or run."},{"hotkey_cancel",L"Cancel key","hotkey"},{"hotkey_tap_seconds",L"Tap threshold","number",0.1,3,L"",L"Holding the hotkey longer than this makes it push-to-talk."},{"hotkey_mode_grace_seconds",L"Chord grace period","number",0,1,L"",L"How long to wait for the rest of the chord before deciding the mode. A chord that extends another one has to be complete within this."}},
-    {{"live_dictation",L"Type while speaking","bool",0,0,L"",L"Tap the dictation shortcut to start and again to finish. Text appears in small chunks; while the shortcut is held down nothing is typed. Applies immediately. Cancel stops future output; text already typed stays. AI cleanup waits until the end."},{"delivery_method",L"How text is delivered","choice",0,0,L"paste|typewrite",L"Used once the recording ends. Paste is instant; typing works in fields that block paste. Neither shows text while you speak: that is Type while speaking, above."},{"copy_to_clipboard",L"Leave the transcript in the clipboard","bool",0,0,L"",L"Off by default: typing the text needs no clipboard, so whatever you had copied stays there. Paste delivery borrows the clipboard either way and puts the old contents back."},{"paste_restore_delay_seconds",L"Clipboard restore delay","number",0,10,L"",L"How long to wait before putting the previous clipboard back."},{"typewrite_interval_seconds",L"Typing interval","number",0,1,L"",L"Pause between bursts of 128 characters, in seconds."}},
-    {{"commands_enabled",L"Voice commands","bool"},{"command_auto_stop",L"Stop when a command is recognised","bool"},{"command_poll_seconds",L"Recognition interval","number",0.2,10},{"command_listen_timeout_seconds",L"Listening timeout","number",1,300},{"command_silence_timeout_seconds",L"Silence timeout","number",0.2,60},{"command_capture_silence_seconds",L"Silence before a capture ends","number",0.1,10},{"command_min_audio_seconds",L"Minimum audio length","number",0.1,10},{"command_silence_rms",L"Silence threshold (RMS)","number",0.00001,1}},
-    {{"ollama_model",L"Cleanup model","nullable",0,0,L"",L"Runs on the same GPU as Whisper, so it has to fit in what is left. Empty selects automatically."},{"ollama_base_url",L"Ollama address","text"},{"ollama_timeout_seconds",L"Request timeout","number",1,600,L"",L"Maximum time to wait for cleanup, in seconds."}},
-    {},
-    {{"history_enabled",L"Keep a history of dictations","bool",0,0,L"",L"Records every transcript with its date and time. Off by default."},{"history_keep",L"Keep history for","choice",0,0,L"1d|3d|7d|14d|30d|forever",L"Older entries are deleted when LocalSTT starts and every hour after, and right away when this is saved."}},
-    {{"performance_tracking",L"Measure performance","bool",0,0,L"",L"Records how long the last dictation and cleanup took."}},
-    {{"api_host",L"Host","text",0,0,L"",L"Restart required."},{"api_port",L"Port","int",1,65535,L"",L"OpenAI-compatible endpoint for other tools. Restart required."}},
-    {},
-    {{"native_backend",L"Recognition backend","choice",0,0,L"ctranslate2|whisper.cpp",L"CTranslate2 uses the original recognition engine. Restart required."},{"native_ct2_model_path",L"CTranslate2 model folder","text",0,0,L"",L"Leave empty to use the selected model. Restart required."},{"device",L"Compute device","choice",0,0,L"cuda|cpu",L"Restart required."},{"native_model_path",L"Model file override","text",0,0,L"",L"Leave empty to use the selected Whisper model. Restart required."},{"native_vad_path",L"Voice activity model override","text",0,0,L"",L"Leave empty to use the included Silero model."},{"allowed_models",L"Allowed models","array",0,0,L"",L"Comma-separated model names."},{"allowed_languages",L"Allowed languages","array",0,0,L"",L"Comma-separated language codes."},{"preferred_ollama_cleanup_models",L"Preferred cleanup models","array",0,0,L"",L"Tried in this order when cleanup model is automatic."},{"channels",L"Audio channels","int",1,1,L"",L"Native capture uses mono audio."}}
-};
+const std::vector<std::vector<Field>>& fields = settings_fields();
 std::wstring window_text(HWND window) {
     int count = GetWindowTextLengthW(window);
     std::wstring result(count+1, L'\0');
     GetWindowTextW(window, result.data(), count+1); result.resize(count); return result;
-}
-std::wstring display_value(const Json& value) {
-    if (value.is_null()) return {};
-    if (value.is_string()) return wide(value.get<std::string>());
-    if (value.is_array()) { std::wstring result; for (const auto& item:value) { if (!result.empty()) result += L", "; result += item.is_string()?wide(item.get<std::string>()):wide(item.dump()); } return result; }
-    return wide(value.dump());
 }
 std::wstring file_text(const fs::path& file, size_t limit=512*1024) {
     std::ifstream input(file, std::ios::binary);
@@ -165,7 +141,9 @@ struct Ui::Impl {
     ULONGLONG last_status_update=0; std::string last_state;
     int section=0,scroll=0,content_height=0,content_width=720; bool dragging_scroll=false; int scroll_drag_y=0,scroll_drag_value=0;
     Json pending=Json::object(); std::wstring footer_message;
-    struct Binding { Field field; HWND control; std::vector<Json> choices; };
+    // initial: the control's raw state as built (raw_value). Only a field that moved from
+    // it is read back, so a value the page cannot show exactly never counts as an edit.
+    struct Binding { Field field; HWND control; std::vector<Json> choices; Json initial; };
     struct Position { HWND handle; int x,y,width,height; };
     // copy: index into copy_texts when the card's text can be copied, else -1.
     struct Card { RECT rect; std::wstring title,description; int text_width; COLORREF title_color=foreground; int copy=-1; };
@@ -227,7 +205,7 @@ struct Ui::Impl {
     // Save and Discard are shown only while the page differs from config.json, so an edit
     // undone by hand hides them again. A field that does not parse counts as a change.
     static bool blank(const Json& value){return value.is_null()||(value.is_string()&&value.get<std::string>().empty());}
-    bool unsaved(){Json staged=pending;try{for(auto& bind:bindings)staged[bind.field.key]=field_value(bind);}catch(const std::exception&){return true;}auto saved=config.snapshot();for(auto it=staged.begin();it!=staged.end();++it){Json current=saved.contains(it.key())?saved[it.key()]:Json();if(it.value()!=current&&!(blank(it.value())&&blank(current)))return true;}return false;}
+    bool unsaved(){Json staged=pending;try{for(auto& bind:bindings)if(edited(bind))staged[bind.field.key]=field_value(bind);}catch(const std::exception&){return true;}auto saved=config.snapshot();for(auto it=staged.begin();it!=staged.end();++it){Json current=saved.contains(it.key())?saved[it.key()]:Json();if(it.value()!=current&&!(blank(it.value())&&blank(current)))return true;}return false;}
     bool show_save_buttons(){bool changed=unsaved();for(HWND h:{save_button,discard_button})if(h)ShowWindow(h,changed?SW_SHOWNA:SW_HIDE);return changed;}
     std::string hotkey_hint(const Json& cfg,const char* key){auto chord=parse_chord(cfg.value(key,std::string()));return chord.empty()?std::string():chord_label(chord);}
     void update_version_badge(){
@@ -247,7 +225,7 @@ struct Ui::Impl {
     void add_field(const Field& f,int& y,const Json& values){
         Json value=values.contains(f.key)?values[f.key]:Json();Binding binding{f,nullptr,{}};std::string kind=f.kind;
         int control_width=kind=="bool"?40:(kind=="number"||kind=="int")?120:240;
-        if(kind=="hotkey"){Widget w;w.kind=Widget::Hotkey;w.text=value.is_string()?wide(value.get<std::string>()):L"";control_width=std::min(control_width,std::max(120,content_width/2-20));int top=add_card(f.label,f.description,y,control_width),height=y-top-6;binding.control=widget(panel,field_id+static_cast<int>(bindings.size()),std::move(w),content_width-14-control_width,top+(height-32)/2,control_width,32);bindings.push_back(std::move(binding));return;}control_width=std::min(control_width,std::max(120,content_width/2-20));
+        if(kind=="hotkey"){Widget w;w.kind=Widget::Hotkey;w.text=value.is_string()?wide(value.get<std::string>()):L"";control_width=std::min(control_width,std::max(120,content_width/2-20));int top=add_card(f.label,f.description,y,control_width),height=y-top-6;binding.control=widget(panel,field_id+static_cast<int>(bindings.size()),std::move(w),content_width-14-control_width,top+(height-32)/2,control_width,32);binding.initial=raw_value(binding);bindings.push_back(std::move(binding));return;}control_width=std::min(control_width,std::max(120,content_width/2-20));
         int top=add_card(f.label,f.description,y,control_width),height=y-top-6,x=content_width-14-control_width,control_y=top+(height-32)/2;
         int id=field_id+static_cast<int>(bindings.size());
         if(kind=="bool"){Widget w;w.kind=Widget::Toggle;w.checked=value.is_boolean()&&value.get<bool>();binding.control=widget(panel,id,std::move(w),x,top+(height-20)/2,40,20);}
@@ -260,10 +238,12 @@ struct Ui::Impl {
             std::wstring text=display_value(value);binding.control=CreateWindowExW(0,L"EDIT",text.c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,px(x+9),px(control_y+7),px(control_width-18),px(19),panel,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
             SendMessageW(binding.control,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);SendMessageW(binding.control,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);SetWindowSubclass(binding.control,edit_procedure,1,reinterpret_cast<DWORD_PTR>(this));children.push_back(binding.control);positions.push_back({binding.control,x+9,control_y+7,control_width-18,19});input_frames.push_back({binding.control,{x,control_y,x+control_width,control_y+32}});
         }
-        bindings.push_back(std::move(binding));
+        binding.initial=raw_value(binding);bindings.push_back(std::move(binding));
     }
-    Json field_value(const Binding& bind){std::string kind=bind.field.kind;if(kind=="bool")return widgets.at(bind.control).checked;if(kind=="hotkey")return utf8(widgets.at(bind.control).text);if(kind=="choice"||kind=="microphone"){auto selected=widgets.at(bind.control).index;return selected>=0&&static_cast<size_t>(selected)<bind.choices.size()?bind.choices[selected]:Json();}auto value=utf8(trim(window_text(bind.control)));if(kind=="nullable")return value.empty()?Json():Json(value);if(kind=="array"){Json result=Json::array();std::istringstream stream(value);std::string part;while(std::getline(stream,part,',')){part=utf8(trim(wide(part)));if(!part.empty())result.push_back(part);}return result;}if(kind=="int"||kind=="number"){size_t used=0;double number;try{number=std::stod(value,&used);}catch(...){throw std::runtime_error(std::string(bind.field.key)+": enter a number");}if(used!=value.size()||!std::isfinite(number)||number<bind.field.minimum||number>bind.field.maximum||(kind=="int"&&std::floor(number)!=number))throw std::runtime_error(std::string(bind.field.key)+": value is outside the allowed range");if(kind=="int")return static_cast<int>(number);return number;}return value;}
-    void stage(){Json next=pending;for(auto& bind:bindings)next[bind.field.key]=field_value(bind);pending=std::move(next);}
+    Json raw_value(const Binding& bind){std::string kind=bind.field.kind;if(kind=="bool")return widgets.at(bind.control).checked;if(kind=="hotkey")return utf8(widgets.at(bind.control).text);if(kind=="choice"||kind=="microphone")return widgets.at(bind.control).index;return utf8(window_text(bind.control));}
+    bool edited(const Binding& bind){return raw_value(bind)!=bind.initial;}
+    Json field_value(const Binding& bind){std::string kind=bind.field.kind;if(kind=="bool")return widgets.at(bind.control).checked;if(kind=="hotkey")return utf8(widgets.at(bind.control).text);if(kind=="choice"||kind=="microphone"){auto selected=widgets.at(bind.control).index;return selected>=0&&static_cast<size_t>(selected)<bind.choices.size()?bind.choices[selected]:Json();}return parse_field(bind.field,window_text(bind.control));}
+    void stage(){Json next=pending;for(auto& bind:bindings)if(edited(bind))next[bind.field.key]=field_value(bind);pending=std::move(next);}
     void save(){stage();auto old=config.snapshot();
         // Two actions on one chord would leave one of them unreachable: refuse to save.
         auto merged=old;merged.update(pending);if(auto conflict=hotkey_conflict(merged)){footer_message=wide(*conflict);InvalidateRect(settings,nullptr,FALSE);return;}bool restart=false;for(const char* key:{"model","native_model_path","native_ct2_model_path","native_backend","device","compute_type","api_host","api_port"})if(pending.contains(key)&&(!old.contains(key)||pending[key]!=old[key]))restart=true;config.update(pending);pending=Json::object();footer_message=restart?L"Saved · restart required":L"All changes saved";action("config-saved");show_save_buttons();InvalidateRect(settings,nullptr,FALSE);}

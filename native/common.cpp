@@ -90,6 +90,7 @@ static Json defaults() { return {
     {"command_capture_silence_seconds",0.9},{"command_silence_rms",0.008},
     {"native_backend","ctranslate2"},{"native_ct2_model_path",""},{"native_model_path",""},{"native_vad_path",""},{"native_microphone",nullptr}
 }; }
+Json default_config() { return defaults(); }
 static void validate(const Json& j) {
     const auto d=defaults();
     for(auto it=d.begin();it!=d.end();++it) {
