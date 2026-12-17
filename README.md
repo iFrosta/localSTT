@@ -237,7 +237,7 @@ restart; everything else applies on save.
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |
 | **Voice commands** | Every command with whether it works on this machine, and the timings |
 | **AI cleanup** | Which Ollama model, whether it fits in the VRAM left over, and a download button |
-| **History** | Off by default. On, every transcript is kept with its timestamp |
+| **History** | Off by default. On, every transcript is kept with its timestamp; `Copy` on an entry, or a right-click on it, puts its full text on the clipboard |
 | **Performance** | How long the last dictation and cleanup took |
 | **API** | Host and port |
 | **Health** | The full self-test, re-runnable |
@@ -284,7 +284,9 @@ there as well. Paste delivery has to borrow the clipboard either way — with th
 off, it puts the previous contents back afterwards.
 
 The last transcript is always written to `%APPDATA%\LocalSTT\last-transcript.txt`,
-whatever the clipboard setting says.
+whatever the clipboard setting says. With history on, any earlier one can be copied
+again from `Settings → History`: each entry has a `Copy` button, and a right-click on
+the entry offers the same.
 
 ---
 

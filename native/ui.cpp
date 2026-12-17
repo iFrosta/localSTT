@@ -2,6 +2,7 @@
 #include "commands.hpp"
 #include "hotkeys.hpp"
 #include "updates.hpp"
+#include "platform.hpp"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -64,7 +65,7 @@ enum : int { nav_id=100, save_id=101, close_id=102, refresh_id=103, startup_id=1
     start_id=210, cleanup_id=211, command_id=212, stop_id=213, cancel_id=214, repeat_id=215,
     settings_id=216, restart_id=217, quit_id=218, live_id=219, russian_id=220, english_id=221, auto_id=222,
     typewrite_id=223, paste_id=224, copy_clipboard_id=225, update_id=226,
-    check_updates_id=124, get_update_id=125, prompt_id=126, version_link_id=127, field_id=1000 };
+    check_updates_id=124, get_update_id=125, prompt_id=126, version_link_id=127, field_id=1000, copy_id=5000 };
 struct Field {
     const char* key; const wchar_t* label; const char* kind;
     double minimum=0, maximum=1e9;
@@ -160,7 +161,8 @@ struct Ui::Impl {
     Json pending=Json::object(); std::wstring footer_message;
     struct Binding { Field field; HWND control; std::vector<Json> choices; };
     struct Position { HWND handle; int x,y,width,height; };
-    struct Card { RECT rect; std::wstring title,description; int text_width; COLORREF title_color=foreground; };
+    // copy: index into copy_texts when the card's text can be copied, else -1.
+    struct Card { RECT rect; std::wstring title,description; int text_width; COLORREF title_color=foreground; int copy=-1; };
     struct InputFrame { HWND edit; RECT rect; };
     // A Hotkey keeps its chord in config.json form in `text`; clear_x is where the last
     // click landed, so a click on its clear glyph empties it instead of recording.
@@ -168,7 +170,7 @@ struct Ui::Impl {
     struct PopupRow { std::wstring text,hint; wchar_t icon=0; int action=0; bool checked=false,separator=false; };
     std::vector<Binding> bindings; std::vector<HWND> children,nav_buttons; std::vector<Position> positions;
     std::vector<Card> cards; std::vector<InputFrame> input_frames; std::map<HWND,Widget> widgets;
-    std::vector<std::string> command_names; std::vector<PopupRow> popup_rows; HWND popup_choice=nullptr;
+    std::vector<std::string> command_names; std::vector<std::wstring> copy_texts; std::vector<PopupRow> popup_rows; HWND popup_choice=nullptr;
     int popup_hover=-1,popup_scroll=0,popup_width=340; POINT popup_origin{};
     HWND save_button=nullptr,discard_button=nullptr,config_link=nullptr,version_link=nullptr;
     // The hotkey field recording a chord, if any; the keyboard hook feeds it.
@@ -189,10 +191,18 @@ struct Ui::Impl {
         if(!h)throw std::runtime_error("Cannot create settings control");widgets.emplace(h,std::move(value));if(parent==panel){children.push_back(h);positions.push_back({h,x,y,width,height});}return h;
     }
     HWND button(const wchar_t* title,int id,int y,int x=0,int width=220,bool primary=false){Widget w;w.text=title;w.primary=primary;return widget(panel,id,std::move(w),x,y,width,32);}
-    void clear_panel(){stop_capture();for(auto h:children)DestroyWindow(h);children.clear();positions.clear();bindings.clear();cards.clear();input_frames.clear();command_names.clear();}
+    void clear_panel(){stop_capture();for(auto h:children)DestroyWindow(h);children.clear();positions.clear();bindings.clear();cards.clear();input_frames.clear();command_names.clear();copy_texts.clear();}
     int measure(std::wstring_view text,int width,HFONT face){if(text.empty())return 0;HDC dc=GetDC(panel?panel:settings);auto old=SelectObject(dc,face);RECT r{0,0,px(width),0};DrawTextW(dc,text.data(),static_cast<int>(text.size()),&r,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);SelectObject(dc,old);ReleaseDC(panel?panel:settings,dc);return logical(r.bottom)+1;}
     int add_card(std::wstring title,std::wstring description,int& y,int control_width=0,COLORREF title_color=foreground){int text_width=content_width-28-(control_width?control_width+20:0);int text_height=measure(title,text_width,font)+(description.empty()?0:4+measure(description,text_width,small_font));int height=std::max(64,text_height+28);cards.push_back({{0,y,content_width,y+height},std::move(title),std::move(description),text_width,title_color});int old=y;y+=height+6;return old;}
     void info(std::wstring title,std::wstring description,int& y,COLORREF c=foreground){add_card(std::move(title),std::move(description),y,0,c);}
+    // A card with a button at its right edge, centred vertically. `reserve` keeps room for
+    // more controls than this one button; the returned y lets a second button line up.
+    int card_button(std::wstring title,std::wstring description,const wchar_t* label,int id,int& y,int width,int reserve=0){int top=add_card(std::move(title),std::move(description),y,std::max(width,reserve));int middle=top+(y-top-6-32)/2;button(label,id,middle,content_width-14-width,width);return middle;}
+    // A card whose text goes to the clipboard exactly as stored, from its Copy button or
+    // from Copy on a right-click anywhere on the card.
+    void copy_card(std::wstring title,std::wstring text,int& y){int index=static_cast<int>(copy_texts.size());card_button(std::move(title),text,L"Copy",copy_id+index,y,80);cards.back().copy=index;copy_texts.push_back(std::move(text));}
+    void copy_text(int index){if(index<0||index>=static_cast<int>(copy_texts.size()))return;footer_message=clipboard_text(copy_texts[index])?L"Copied to the clipboard":L"The clipboard is busy. Try again.";if(settings){InvalidateRect(settings,nullptr,FALSE);if(IsWindowVisible(settings))SetForegroundWindow(settings);}}
+    void card_menu(POINT client){for(auto& c:cards){auto rect=scaled(c.rect,scroll);if(c.copy<0||!PtInRect(&rect,client))continue;POINT screen{};GetCursorPos(&screen);open_popup({{L"Copy",L"",0xe8c8,copy_id+c.copy}},screen,200);return;}}
     void stop_capture(){if(!capturing)return;HWND field=capturing;capturing=nullptr;set_capture_window(nullptr);recorder.clear();if(IsWindow(field))InvalidateRect(field,nullptr,FALSE);}
     void start_capture(HWND field){if(capturing)stop_capture();capturing=field;recorder.clear();set_capture_window(field);InvalidateRect(field,nullptr,FALSE);}
     void captured_key(HWND field,unsigned vk,bool down){
@@ -262,7 +272,7 @@ struct Ui::Impl {
             if(update.is_object()){offer=wide(update.value("version",std::string()));offer_url=update.value("url",std::string());}
             else if(last&&last->offers_update()){offer=wide(tag_version(last->latest));offer_url=releases_url(config.snapshot());}
             std::wstring summary=update.is_object()?wide(update.value("label",std::string()))+L" - published "+wide(update.value("published",std::string()).substr(0,10)):version_summary();
-            top=add_card(L"LocalSTT "+wide(version),summary,y,offer.empty()?110:228);int middle=top+(y-top-6-32)/2;button(L"Check now",check_updates_id,middle,content_width-14-110,110);
+            int middle=card_button(L"LocalSTT "+wide(version),summary,L"Check now",check_updates_id,y,110,offer.empty()?110:228);
             if(!offer.empty()){version_url=offer_url;button((L"Get "+offer).c_str(),get_update_id,middle,content_width-14-228,110,true);}
             y+=10;button(L"Edit recognition dictionary",dictionary_id,y);y+=44;}
         if(section==commands_section){
@@ -270,8 +280,8 @@ struct Ui::Impl {
             auto data=read_json(config.user_file(L"commands.json"));auto state=status().value("commands",Json::array());
             for(auto& command:data.value("commands",Json::array())){auto name=command.value("name",std::string("unnamed"));std::string reason;for(auto& row:state){if(!row.is_object())continue;std::string rowname=row.value("name",std::string());if(row.contains("command")&&row["command"].is_object())rowname=row["command"].value("name",rowname);if(rowname==name&&!row.value("available",true))reason=row.value("reason",std::string("Unavailable"));}std::wstring desc;for(auto& pattern:command.value("patterns",Json::array())){if(!desc.empty())desc+=L" · ";desc+=wide(pattern.get<std::string>());if(desc.size()>170){desc+=L"…";break;}}if(!reason.empty())desc+=L"\n"+wide(reason);int top=add_card(wide(name),desc,y,40);Widget w;w.kind=Widget::Toggle;w.checked=command.value("enabled",true);widget(panel,3000+static_cast<int>(command_names.size()),std::move(w),content_width-54,top+(y-top-6-20)/2,40,20);command_names.push_back(name);}
         }
-        if(section==cleanup_section){y+=10;int top=add_card(L"Cleanup instructions",L"What the model is told to do with the transcript. Edit it to change the result: ask for a different tone, another language, a summary. Takes effect on the next dictation.",y,140);button(L"Edit prompt",prompt_id,top+(y-top-6-32)/2,content_width-14-140,140);auto recommendation=status().value("cleanup_recommendation",Json());if(!recommendation.is_null()){y+=10;info(L"Recommended for this GPU",cleanup_detail(recommendation),y);}y+=10;button(L"Download cleanup model",pull_id,y,0,220);y+=44;info(L"Original text is always kept",L"If Ollama is unavailable or cleanup times out, the Whisper transcript is delivered unchanged.",y);}
-        if(section==history_section){y+=10;button(L"Open history file",history_file_id,y,0,180);button(L"Clear history…",history_clear_id,y,188,180);y+=48;std::ifstream stream(config.state_dir/"history.jsonl");std::string line;std::deque<Json> rows;while(std::getline(stream,line)){try{rows.push_back(Json::parse(line));if(rows.size()>100)rows.pop_front();}catch(...){}}if(rows.empty())info(L"No dictations saved",L"Enable history above to keep transcripts with their date and time.",y);else for(auto it=rows.rbegin();it!=rows.rend();++it)info(date(*it),wide(it->value("text",std::string())),y);}
+        if(section==cleanup_section){y+=10;card_button(L"Cleanup instructions",L"What the model is told to do with the transcript. Edit it to change the result: ask for a different tone, another language, a summary. Takes effect on the next dictation.",L"Edit prompt",prompt_id,y,140);auto recommendation=status().value("cleanup_recommendation",Json());if(!recommendation.is_null()){y+=10;info(L"Recommended for this GPU",cleanup_detail(recommendation),y);}y+=10;button(L"Download cleanup model",pull_id,y,0,220);y+=44;info(L"Original text is always kept",L"If Ollama is unavailable or cleanup times out, the Whisper transcript is delivered unchanged.",y);}
+        if(section==history_section){y+=10;button(L"Open history file",history_file_id,y,0,180);button(L"Clear history…",history_clear_id,y,188,180);y+=48;std::ifstream stream(config.state_dir/"history.jsonl");std::string line;std::deque<Json> rows;while(std::getline(stream,line)){try{rows.push_back(Json::parse(line));if(rows.size()>100)rows.pop_front();}catch(...){}}if(rows.empty())info(L"No dictations saved",L"Enable history above to keep transcripts with their date and time.",y);else for(auto it=rows.rbegin();it!=rows.rend();++it)copy_card(date(*it),wide(it->value("text",std::string())),y);}
         if(section==performance_section){y+=10;auto report=read_json(config.state_dir/"performance.json");performance_cards(report,y);button(L"Refresh measurements",refresh_id,y);y+=44;}
         if(section==api_section){y+=10;info(L"Local transcription API",L"POST /v1/audio/transcriptions\nGET /health  ·  GET /metrics\nUse multipart form data with an audio file. Response formats: json or text.",y);}
         if(section==health_section){button(L"Run self-test",selftest_id,y,0,160,true);button(L"Refresh report",refresh_id,y,168,160);y+=48;auto report=read_json(config.state_dir/"preflight.json");if(report.empty())info(L"Health not checked yet",L"Run the self-test to check your model, GPU, microphone and cleanup service.",y);else{for(auto& check:report.value("checks",Json::array())){bool ok=check.value("ok",false);info(std::wstring(ok?L"✓  ":L"!  ")+wide(check.value("name",std::string("Check"))),health_detail(check),y,ok?accent:RGB(255,153,164));}if(report.contains("ts"))info(L"Last checked",wide(report["ts"].get<std::string>()),y);}y+=8;button(L"Open log folder",logs_id,y);y+=44;}
@@ -302,6 +312,7 @@ struct Ui::Impl {
     void command(int id,int event=0){
         if(id>=400&&id<400+static_cast<int>(section_names.size())){stage();build_section(id-400);return;}
         if(id>=field_id&&id<field_id+static_cast<int>(bindings.size())){auto& bind=bindings[id-field_id];if(event!=BN_CLICKED&&event!=CBN_SELCHANGE&&event!=EN_CHANGE)return;if(std::string(bind.field.kind)=="hotkey"){hotkey_clicked(bind.control);return;}footer_message=L"Unsaved changes";if(std::string(bind.field.key)=="live_dictation"){auto value=field_value(bind);config.update(Json{{"live_dictation",value}});pending["live_dictation"]=value;footer_message=L"Live dictation applied";action("config-saved");}if(settings)InvalidateRect(settings,nullptr,FALSE);return;}
+        if(id>=copy_id&&id<copy_id+static_cast<int>(copy_texts.size())){copy_text(id-copy_id);return;}
         if(id>=3000&&id<3000+static_cast<int>(command_names.size())){set_command_enabled(config,command_names[id-3000],widgets.at(GetDlgItem(panel,id)).checked);action("config-saved");return;}
         switch(id){case save_id:save();break;case close_id:stop_capture();pending=Json::object();footer_message=L"Changes discarded";build_section(section);ShowWindow(settings,SW_HIDE);break;case refresh_id:stage();build_section(section);break;
         case startup_id:set_startup(widgets.at(GetDlgItem(panel,startup_id)).checked,config.state_dir,config.install_dir);footer_message=L"Startup setting applied";InvalidateRect(settings,nullptr,FALSE);break;
@@ -365,6 +376,7 @@ struct Ui::Impl {
             case WM_LBUTTONDOWN:if(window==self->panel){auto thumb=self->scroll_thumb();POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};if(PtInRect(&thumb,p)){self->dragging_scroll=true;self->scroll_drag_y=p.y;self->scroll_drag_value=self->scroll;SetCapture(window);}return 0;}break;
             case WM_MOUSEMOVE:if(window==self->panel&&self->dragging_scroll){RECT r{};GetClientRect(window,&r);auto thumb=self->scroll_thumb();int travel=r.bottom-(thumb.bottom-thumb.top);if(travel>0)self->scroll_to(self->scroll_drag_value+(GET_Y_LPARAM(lp)-self->scroll_drag_y)*(self->content_height-self->logical(r.bottom))/travel);return 0;}break;
             case WM_LBUTTONUP:if(window==self->panel&&self->dragging_scroll){self->dragging_scroll=false;ReleaseCapture();return 0;}break;
+            case WM_RBUTTONUP:if(window==self->panel){self->card_menu({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});return 0;}break;
             case WM_VSCROLL:if(window==self->panel){int delta=LOWORD(wp)==SB_LINEUP?-32:LOWORD(wp)==SB_LINEDOWN?32:LOWORD(wp)==SB_PAGEUP?-300:300;self->scroll_to(self->scroll+delta);return 0;}break;
             case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:{auto dc=reinterpret_cast<HDC>(wp);SetTextColor(dc,foreground);SetBkColor(dc,background);return reinterpret_cast<LRESULT>(self->field_brush);}
             case WM_CLOSE:if(window==self->settings){self->stop_capture();ShowWindow(window,SW_HIDE);return 0;}if(window==self->host){self->action("quit");DestroyWindow(window);return 0;}break;
