@@ -1,0 +1,105 @@
+# Words the daily dictionary update must never add to "terms" in dictionary.json.
+# One word per line, any case; * matches any run of characters (haha* blocks hahaha).
+# Lines starting with # are comments. Removing a term in Settings -> Dictionary, or with
+# update_dictionary_terms.py --remove WORD, appends it here so it does not come back.
+#
+# Your copy is %APPDATA%\LocalSTT\dictionary-blocklist.txt; it is made from this file the
+# first time a word is blocked, and from then on only your copy is read.
+
+# Subtitle credits Whisper invents over silence: in the prompt they would invite more.
+dimatorzok
+amara*
+
+# Laughter, filler and interjections
+ha
+haha*
+ahah*
+hehe*
+hihi*
+lol
+lmao
+hm
+hmm*
+mm
+mmm*
+uh
+uhm
+um
+umm*
+ah
+oh
+wow
+ok
+okay
+yeah
+yep
+yes
+nope
+no
+
+# Greetings and politeness
+hello
+hi
+hey
+hola
+bye
+goodbye
+thanks
+thank
+please
+sorry
+welcome
+
+# Ordinary English that Whisper writes in Latin letters inside Russian speech
+the
+a
+an
+and
+or
+not
+to
+of
+in
+on
+at
+for
+with
+is
+are
+was
+this
+that
+now
+open
+check
+other
+order
+flow
+speak
+ready
+found
+back
+front
+main
+one
+two
+
+# Profanity and slurs
+fuck*
+motherf*
+shit*
+bitch*
+cunt*
+asshole*
+dick
+dicks
+cock
+cocks
+pussy*
+whore*
+slut*
+nigg*
+fag
+fags
+faggot*
+retard*

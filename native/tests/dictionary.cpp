@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
                                             {"гит хаб", "GitHub"}}}});
         check(missing.stale(path), "A file that appeared is stale");
         auto dictionary = Dictionary::load(path);
-        check(dictionary.initial_prompt() == "Technical terms and names: Whisper, CUDA", "Language-neutral prompt");
+        check(dictionary.initial_prompt() == "Terms: Whisper, CUDA", "Language-neutral prompt");
         check(dictionary.term_count() == 2 && dictionary.replacement_count() == 4, "Counts");
         check(dictionary.apply(L"Kuda and docker compose up") == L"CUDA and Docker Compose up", "Longest phrase first, any case");
         check(dictionary.apply(L"kudalike pre-kuda kuda.") == L"kudalike pre-kuda CUDA.", "Whole words only, hyphen joins words");
@@ -85,6 +85,60 @@ int main(int argc, char** argv) {
         check(is_hallucination(std::string_view("\xd0\xa1\xd1\x83\xd0\xb1\xd1\x82\xd0\xb8\xd1\x82\xd1\x80\xd1\x8b \xd1\x81\xd0\xbe\xd0\xb7\xd0\xb4\xd0\xb0\xd0\xbb DimaTorzok")),
               "UTF-8 decoder output is checked");
         check(!is_hallucination(std::string_view("\xd0")), "A segment cut inside a UTF-8 sequence is kept");
+        // The term list takes what fits its budget from the top; the transcript fills the rest
+        // of a window's prompt and never pushes the terms out.
+        write_json(path, {{"terms", {"Claude", "Kimi", "tmux", "LocalSTT"}}});
+        dictionary = Dictionary::load(path);
+        const auto characters = [](const std::string& prompt) { return prompt.size(); };
+        check(dictionary.terms_that_fit(characters, {}, 1000) == 4, "Everything fits a large budget");
+        check(dictionary.terms_that_fit(characters, {}, dictionary.initial_prompt(2).size()) == 2 &&
+              dictionary.initial_prompt(2) == "Terms: Claude, Kimi", "The first terms are kept");
+        check(dictionary.terms_that_fit(characters, {}, 5) == 0 && dictionary.initial_prompt(0).empty(), "Nothing fits: no prompt");
+        check(dictionary.initial_prompt(2, "ru") == "Термины: Claude, Kimi" &&
+              dictionary.initial_prompt(2, "en") == dictionary.initial_prompt(2), "Russian lead-in for Russian only");
+        check(dictionary.terms_that_fit(characters, "ru", dictionary.initial_prompt(3, "ru").size()) == 3, "Fitted in the language asked for");
+        // A term another one holds as a whole word is said once; the file keeps both.
+        write_json(path, {{"terms", {"Claude", "Claude Code", "git", "GitHub", "block", "block-engine", "CLAUDE", "Windows", "Windows Terminal"}}});
+        dictionary = Dictionary::load(path);
+        check(dictionary.initial_prompt(std::numeric_limits<std::size_t>::max(), "ru") ==
+                  "Термины: Claude Code, git, GitHub, block, block-engine, Windows Terminal" && dictionary.term_count() == 9,
+              "Contained and repeated terms are left out of the prompt only");
+        check(dictionary.initial_prompt(1) == "Terms: Claude", "Only terms in the prompt count as containers");
+        check(window_prompt({1, 2}, {7, 8, 9}, 4) == std::vector<std::size_t>{1, 2, 8, 9}, "Terms first, newest text after");
+        check(window_prompt({1, 2}, {}, 4) == std::vector<std::size_t>{1, 2} && window_prompt({}, {7, 8, 9}, 2) == std::vector<std::size_t>{8, 9},
+              "Either part alone");
+        check(window_prompt({1, 2, 3}, {7}, 2) == std::vector<std::size_t>{1, 2}, "Terms longer than the window are cut at its end");
+        // Removing from Settings: backed up, logged, blocked, the rest left as it was.
+        {
+            const auto state = root / "edit-state";
+            fs::create_directories(state);
+            write_text(root / "dictionary-blocklist.txt", "# shipped\nhaha*");
+            const auto file = state / "dictionary.json";
+            write_text(file, "{\"terms\": [\"Claude\", \"BE\", \"Kimi\"], \"auto_terms\": [\"BE\"], "
+                             "\"replacements\": {\"zz\": \"Z\", \"Клод\": \"Claude\", \"aa\": \"A\"}}");
+            check(remove_term(file, state, root, "BE"), "Automatic term removed");
+            auto data = read_json(file);
+            check(data["terms"] == Json::array({"Claude", "Kimi"}) && !data.contains("auto_terms"), "Only that term goes");
+            auto blocklist = read_text(state / "dictionary-blocklist.txt").value_or("");
+            check(blocklist == "# shipped\nhaha*\nbe\n", "Blocked in the user's copy of the shipped list");
+            check(!remove_term(file, state, root, "Nobody") && read_text(state / "dictionary-blocklist.txt")->ends_with("be\nnobody\n"),
+                  "An absent term is still blocked");
+            check(remove_replacement(file, state, "Клод") && !remove_replacement(file, state, "Клод"), "Replacement removed once");
+            auto text = read_text(file).value_or("");
+            check(text.find("\"zz\"") < text.find("\"aa\"") && text.find("Клод") == std::string::npos, "Key order kept");
+            auto changes = read_text(dictionary_changes(state)).value_or("");
+            check(changes.find("removed by you: BE (blocked)") != std::string::npos &&
+                  changes.find("removed replacement by you: Клод → Claude") != std::string::npos, "Changes logged");
+            std::size_t backups = 0;
+            for (auto& entry : fs::directory_iterator(state / "dictionary-backups")) backups += entry.path().extension() == ".json";
+            check(backups >= 1, "Backed up before writing");
+        }
+        // Detection answers with a language the user allows, whatever ranks first overall.
+        const std::vector<std::pair<std::string, float>> ranked{{"<|ja|>", .5f}, {"<|en|>", .3f}, {"<|ru|>", .2f}};
+        check(pick_language(ranked, Json::array({"ru", "en", "auto"})) == "en", "Most likely allowed language");
+        check(pick_language(ranked, Json::array({"auto", "ru"})) == "ru", "auto in the list is not a language");
+        check(pick_language(ranked, Json::array({"auto"})) == "ja" && pick_language(ranked, Json()) == "ja", "No restriction");
+        check(pick_language({{"ja", .9f}}, Json::array({"ru"})) == "ja", "Nothing allowed was ranked: the top one");
         fs::remove_all(root);
         std::cout << "Dictionary, cleanup prompt and user file tests passed\n";
         return 0;

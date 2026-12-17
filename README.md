@@ -10,6 +10,8 @@ is native C++: no Python, no virtual environment, no CUDA Toolkit at runtime.
 
 [Русская версия](README.ru.md)
 
+**macOS on Apple Silicon:** [Install the macOS menu bar app](macos/README.md#install-on-macos).
+
 ![The Hotkeys page of the settings window](docs/images/settings-hotkeys.png)
 
 ---
@@ -183,7 +185,7 @@ The launchers pass `--root` with their own folder, which is where `commands.json
 stop it with `.\stop-localstt.ps1` or `Exit` in the tray menu.
 
 The tray icon shows the state by colour: green ready, red recording or listening for a
-command, amber transcribing or cleaning up. Left-click opens Settings, right-click the menu.
+command, amber transcribing or cleaning up. A click on it, left or right, opens the menu.
 
 ---
 
@@ -222,7 +224,7 @@ pressed as one gesture. Bindings that do not overlap are unaffected.
 
 ## Settings
 
-Click the tray icon, or right-click it → `Settings`. Every field in `config.json` is
+Click the tray icon → `Settings`. Every field in `config.json` is
 here, grouped, with `Open config.json` at the bottom for the ones a UI should not pretend
 to own. Changing the model, compute type, recognition backend or API port needs a
 restart; everything else applies on save.
@@ -237,6 +239,7 @@ restart; everything else applies on save.
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |
 | **Voice commands** | Every command with whether it works on this machine, and the timings |
 | **AI cleanup** | Which Ollama model, whether it fits in the VRAM left over, and a download button |
+| **Dictionary** | Every term and replacement in `dictionary.json`, each with a Remove button |
 | **History** | Off by default. On, every transcript is kept with its timestamp, for as long as `Keep history for` says: 1, 3, 7 (the default), 14 or 30 days, or forever; `Copy` on an entry, or a right-click on it, puts its full text on the clipboard |
 | **Performance** | How long the last dictation and cleanup took |
 | **API** | Host and port |
@@ -261,6 +264,10 @@ works — add it to `allowed_languages` in `config.json` and it appears in the l
 "allowed_languages": ["auto", "en", "de", "es"]
 ```
 
+The same list bounds `auto`: detection answers with the most likely language the list
+names, so speech in Russian with English names is never taken for, say, Japanese. With
+only `auto` in the list, every language Whisper knows is possible.
+
 Turbo is a distilled model, so on some languages it is a little behind `large-v3`. If
 yours is one of them, switch the model in `Settings → General`; the trade is about a
 gigabyte of VRAM and some speed.
@@ -273,9 +280,12 @@ gigabyte of VRAM and some speed.
 
 Two ways to get the text into the focused field:
 
-- **Typewrite** (default) — sends the characters one at a time through `SendInput`.
-  Works in fields that refuse a paste, and needs no clipboard at all.
+- **Typewrite** (default, `Type as keystrokes`) — sends the characters as keystrokes
+  through `SendInput`. Works in fields that refuse a paste, and needs no clipboard at all.
 - **Paste** — puts the text on the clipboard and sends `Ctrl+V`. Instant for long text.
+
+Both deliver the transcript once the recording ends. For text that appears while you are
+still speaking, turn on [Type while speaking](#type-while-speaking).
 
 **The clipboard is left alone by default.** Typing needs no clipboard, so whatever you
 had copied is still there after dictating. Turn on `Leave the transcript in the
@@ -306,9 +316,9 @@ Keep the cursor in the same field. If focus moves to another window, typing stop
 the full transcript is copied to the clipboard at the end. Otherwise live typing
 respects **Leave the transcript in the clipboard**.
 
-Settings reset scrolling when changing sections and keep Save/Discard visible.
-Background GPU checks, restarts and utility scripts do not create console windows;
-a script command can opt in with `"show_console": true`.
+Settings reset scrolling when changing sections; Save and Discard appear only while
+there are unsaved changes. Background GPU checks, restarts and utility scripts do not
+create console windows; a script command can opt in with `"show_console": true`.
 
 ## Dictionary
 
@@ -324,9 +334,14 @@ rather than the way they are written. `dictionary.json` addresses both:
 
 - `terms` are given to the model as context, so it is likelier to spell them correctly.
   This is conditioning, not learning: Whisper's weights never change, and it remembers
-  nothing between dictations. Whisper reads about 220 tokens of prompt and silently
-  drops the rest, so a term list that keeps growing quietly stops working — the log says
-  so when you cross the line.
+  nothing between dictations. Whisper reads about 220 tokens of prompt; the term list
+  may take 176 of them and sits at the start of every 30-second window, ahead of the
+  text already transcribed, so a long dictation does not push it out. Order the list
+  by importance: terms past the budget are left out from the end, and the log names
+  how many when you cross the line. When Russian is being recognised the list is
+  introduced in Russian, which nudges Whisper to keep the names in Latin letters
+  inside Russian text. A term that another one holds as a whole word (`Claude` in
+  `Claude Code`) is not repeated in the prompt; both stay in the file.
 - `replacements` are applied to the transcript afterwards, longest phrase first. This is
   the reliable half. If a word comes out wrong every time, fix it here rather than
   hoping a longer term list will help.
@@ -335,6 +350,43 @@ The file is re-read whenever it changes, so a new word takes effect on the **nex
 dictation** — no restart. The shipped one is a starting point; replace it with your own
 vocabulary. An edited copy at `%APPDATA%\LocalSTT\dictionary.json` wins over the one in
 the folder, so `git pull` cannot overwrite it.
+
+To find your own vocabulary, let your dictation history propose it (it needs
+`Keep a history of dictations` on, and Python 3, for example in WSL):
+
+```powershell
+python3 suggest_dictionary_terms.py --term tmux --term Kimi
+```
+
+It lists the words Whisper already writes in Latin letters, and the Cyrillic forms that
+sound like a Latin word (`пиар` for PR, `коммит` for commit), each with a count. It
+writes nothing; pick what belongs in `terms` or `replacements` yourself.
+
+**Removing a word.** `Settings → Dictionary` lists every term and replacement with a
+Remove button. A removed term is also added to `%APPDATA%\LocalSTT\dictionary-blocklist.txt`,
+so the daily update below never adds it again. From a terminal the same is
+`python3 update_dictionary_terms.py --remove WORD` (or `--remove-replacement PHRASE`;
+`--list` shows both lists).
+
+### Daily update
+
+`update_dictionary_terms.py` keeps the term list in step with what you dictate. Once a
+day it reads the last 30 days of history and adds, after your own terms, Latin-script
+names that came up at least 5 times in at least 3 dictations: acronyms (`RPC`), words
+with digits or inner capitals (`USB3`, `SyncDev`) and names written with a capital in
+the middle of a sentence. Ordinary lower-case words, anything in the blocklist, and
+Latin spellings of a Russian word (`Zabral` for `забрал`) are skipped. Your own terms
+are never moved or removed; the ones it added are listed under `auto_terms` and go
+again once they are said less than twice in 30 days. Replacements are never added. A
+term goes in only if the whole list still fits the 176 prompt tokens kept for it, as
+the model's own tokenizer counts them, so the app never drops one.
+
+Before each write `dictionary.json` is copied to `dictionary-backups\`, and every
+change goes to `dictionary-changes.log`, both in `%APPDATA%\LocalSTT`. The app re-reads
+the file before each dictation, so nothing needs restarting. It runs in WSL (python3);
+`.\install-dictionary-update.ps1` schedules it daily at 13:00, a missed day runs at the
+next sign-in, and `.\install-dictionary-update.ps1 -Remove` turns it off.
+`python3 update_dictionary_terms.py --dry-run` shows what the next run would change.
 
 ---
 
@@ -648,30 +700,9 @@ deletes the other's files, and the version number in `localstt\__init__.py` is s
 
 ## Does it run on macOS or Linux?
 
-**No — it is Windows-only today, and not by accident.** The parts that would have to be
-rewritten are the parts that make it what it is:
+Apple Silicon Macs can run the menu bar app in `macos/`. It uses whisper.cpp with Metal, captures the microphone with AVFoundation, and inserts text into the focused editor. The first release targets macOS 14 or later. [Installation and permissions](macos/README.md#install-on-macos)
 
-| What | Why it is Windows-only | What a port needs |
-| --- | --- | --- |
-| Typing the text | `SendInput` through `user32.dll` (`platform.cpp`) | macOS: `CGEventCreateKeyboardEvent`, plus Accessibility permission. Linux: `XTEST`, or `uinput` under Wayland |
-| Focus handling | `GetForegroundWindow` / `SetForegroundWindow`, to put the text back where it came from | macOS: `NSWorkspace` and the Accessibility API. Wayland: no equivalent, by design |
-| Global hotkeys | A low-level Windows keyboard hook (`main.cpp`); there is no Windows key on a Mac either | An event tap on macOS, evdev or a compositor protocol on Linux |
-| Tray icon, menus and settings | Win32 windows drawn in the Windows 11 Fluent style with GDI+ and DWM (`ui.cpp`) | A native menu bar item and window on macOS; the drawing does not transfer |
-| Autostart | A `.lnk` in the Startup folder | A `launchd` plist, or a `.desktop` autostart entry |
-| Voice commands | `.exe` / `.ps1` / `.vbs` paths, Store packages, the shell's Applications folder | A different launcher model entirely |
-| Microphone and audio files | `waveIn` and Media Foundation (`platform.cpp`) | Core Audio, ALSA or PipeWire; a decoding library |
-| **The engine** | **Nothing** — CTranslate2 is cross-platform C++ | This part would just work |
-
-**On Apple Silicon there is a second problem:** there is no CUDA. CTranslate2 has no Metal
-backend, so a Mac port would run on the CPU — usable on an M-series chip, but slower — or
-be rebuilt on something else: `whisper.cpp`, which has Metal and Core ML support, or MLX.
-That is a different recognition backend, not a port.
-
-Roughly: the recognition core (`engine.cpp`, `ct2.cpp`, `features.cpp`,
-`tokenizer.cpp`, `live_dictation.cpp`), the config, the dictionary, hotkey matching, the
-cleanup pass and the HTTP API carry over unchanged. `platform.cpp`, `ui.cpp`, the hook in
-`main.cpp` and the command runner are where the Windows calls live, and would each be
-rewritten per platform.
+The Windows application uses CTranslate2 and Win32. Linux support would require a desktop integration for microphone capture, shortcuts and text delivery.
 
 ---
 

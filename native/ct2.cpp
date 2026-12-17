@@ -38,7 +38,7 @@ struct Vad {
 };
 }
 struct Ct2Backend::Impl {
-    Config& cfg;std::unique_ptr<ct::models::Whisper> model;std::unique_ptr<Tokenizer> tokenizer;Vad vad;Json metadata,gpu;std::vector<size_t> initial_prompt;fs::path vad_path;
+    Config& cfg;std::unique_ptr<ct::models::Whisper> model;std::unique_ptr<Tokenizer> tokenizer;Vad vad;Json metadata,gpu;std::vector<size_t> initial_prompt,russian_prompt;fs::path vad_path;
     Impl(Config& c):cfg(c){}
 };
 Ct2Backend::Ct2Backend(Config& c):p_(std::make_unique<Impl>(c)){}
@@ -60,7 +60,12 @@ void Ct2Backend::load(){
     log("CTranslate2 native model loaded: "+p.metadata.dump());
 }
 // faster-whisper encodes the prompt with a leading space; so does this.
-void Ct2Backend::set_initial_prompt(const std::string& prompt){p_->initial_prompt=prompt.empty()?std::vector<size_t>{}:p_->tokenizer->encode(" "+prompt);}
+std::size_t Ct2Backend::set_initial_prompt(const Dictionary& dictionary){
+    auto encode=[&](const std::string& prompt){return prompt.empty()?std::vector<size_t>{}:p_->tokenizer->encode(" "+prompt);};
+    auto count=[&](const std::string& prompt){return encode(prompt).size();};
+    const auto fitted=std::min(dictionary.terms_that_fit(count),dictionary.terms_that_fit(count,"ru"));
+    p_->initial_prompt=encode(dictionary.initial_prompt(fitted));p_->russian_prompt=encode(dictionary.initial_prompt(fitted,"ru"));return fitted;
+}
 Json Ct2Backend::health() const {auto result=p_->metadata;result["status"]="ok";return result;}
 Json Ct2Backend::gpu_info() const{return p_->gpu;}
 Result Ct2Backend::transcribe(const std::vector<float>& input,std::string language,int beam,bool word_times,std::atomic<bool>* cancel,std::string_view committed_context){
@@ -75,7 +80,9 @@ Result Ct2Backend::transcribe(const std::vector<float>& input,std::string langua
     if(audio.empty())return out;
     auto features=log_mel(audio,int(p.model->n_mels()));size_t total_frames=features.frames?features.frames-1:0;size_t seek=0;
     auto& tok=*p.tokenizer;const size_t eot=tok.id("<|endoftext|>"),sot=tok.id("<|startoftranscript|>"),task=tok.id("<|transcribe|>"),timestamps=tok.id("<|notimestamps|>")+1;
-    std::vector<size_t> previous=p.initial_prompt;
+    // Text already transcribed: committed live text, then each window's own output. The
+    // dictionary's terms are not part of it; window_prompt puts them first every time.
+    std::vector<size_t> previous;
     // Live dictation discards committed audio. Retain its text as decoder
     // context so a final isolated word is interpreted in its original sentence.
     // This prompt is not returned as new text and cannot rewrite delivered text.
@@ -95,9 +102,9 @@ Result Ct2Backend::transcribe(const std::vector<float>& input,std::string langua
         const size_t count=std::min(size_t(3000),total_frames-seek);std::vector<float> chunk(features.n_mels*3000,0);
         for(size_t m=0;m<features.n_mels;++m)std::copy_n(features.data.begin()+m*features.frames+seek,count,chunk.begin()+m*3000);
         ct::StorageView view({1,ct::dim_t(features.n_mels),3000},chunk);auto encoded=p.model->encode(view,false).get();if(stopped())break;
-        if(language=="auto"){auto probabilities=p.model->detect_language(encoded)[0].get();if(probabilities.empty())throw std::runtime_error("Language detection returned no result");language=probabilities.front().first; if(language.starts_with("<|"))language=language.substr(2,language.size()-4);out.json["language"]=language;}
+        if(language=="auto"){language=pick_language(p.model->detect_language(encoded)[0].get(),cfg.value("allowed_languages",Json::array()));out.json["language"]=language;}
         std::vector<size_t> start_sequence{sot,tok.id("<|"+language+"|>"),task},prompt;
-        if(!previous.empty()){prompt.push_back(tok.id("<|startofprev|>"));size_t n=std::min(size_t(223),previous.size());prompt.insert(prompt.end(),previous.end()-n,previous.end());}prompt.insert(prompt.end(),start_sequence.begin(),start_sequence.end());
+        if(auto context=window_prompt(language=="ru"?p.russian_prompt:p.initial_prompt,previous);!context.empty()){prompt.push_back(tok.id("<|startofprev|>"));prompt.insert(prompt.end(),context.begin(),context.end());}prompt.insert(prompt.end(),start_sequence.begin(),start_sequence.end());
         ct::models::WhisperOptions opts;opts.beam_size=beam?beam:cfg.value("beam_size",5);opts.return_scores=true;opts.return_no_speech_prob=true;
         ct::models::WhisperGenerationResult result;double avg=-100;float temperature=0;
         for(int attempt=0;attempt<=5&&!stopped();++attempt){temperature=attempt*.2f;if(attempt){opts.beam_size=1;opts.num_hypotheses=5;opts.sampling_topk=0;opts.sampling_temperature=temperature;}

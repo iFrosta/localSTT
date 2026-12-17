@@ -106,20 +106,24 @@ bool modifiers_down() {
 }
 
 std::size_t type_text(Target target, std::wstring_view text, double interval_seconds) {
+    // One SendInput call per burst: the per-character sleep used to cap typing at the
+    // system timer rate (about 64 characters a second), whatever the interval said.
+    constexpr std::size_t burst = 128;
     std::size_t sent = 0;
+    std::vector<INPUT> inputs;
+    inputs.reserve((burst + 1) * 2);
     while (sent < text.size()) {
         if (!target_matches(target) || modifiers_down()) break;
-        std::array<INPUT, 4> inputs{};
-        std::size_t units = 1;
-        // Send surrogate pairs in a single SendInput call, never split them on focus loss.
-        const wchar_t ch = text[sent];
-        if (ch >= 0xd800 && ch <= 0xdbff && sent + 1 < text.size()
-            && text[sent + 1] >= 0xdc00 && text[sent + 1] <= 0xdfff) units = 2;
+        std::size_t units = std::min(burst, text.size() - sent);
+        // Keep a surrogate pair inside one call, never split it on focus loss.
+        const wchar_t last = text[sent + units - 1];
+        if (last >= 0xd800 && last <= 0xdbff && sent + units < text.size()) ++units;
+        inputs.clear();
         for (std::size_t i = 0; i < units; ++i) {
-            inputs[2 * i] = key(0, text[sent + i], KEYEVENTF_UNICODE);
-            inputs[2 * i + 1] = key(0, text[sent + i], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+            inputs.push_back(key(0, text[sent + i], KEYEVENTF_UNICODE));
+            inputs.push_back(key(0, text[sent + i], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
         }
-        const UINT count = static_cast<UINT>(units * 2);
+        const UINT count = static_cast<UINT>(inputs.size());
         const UINT accepted = SendInput(count, inputs.data(), sizeof(INPUT));
         if (accepted != count) {
             // A partial insertion must not leave the Unicode key held down.
@@ -132,7 +136,7 @@ std::size_t type_text(Target target, std::wstring_view text, double interval_sec
             break;
         }
         sent += units;
-        delay(interval_seconds);
+        if (sent < text.size()) delay(interval_seconds);
     }
     return sent;
 }
