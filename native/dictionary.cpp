@@ -52,7 +52,10 @@ std::string Dictionary::initial_prompt(std::size_t terms, std::string_view langu
                 return true;
         return false;
     };
-    std::string prompt = language == "ru" ? "Термины: " : "Terms: ";
+    // A sentence, not a bare list: Whisper writes in the style of its prompt, and after
+    // "Термины: A, B" it left out most periods in Russian (12 of 60 sentence ends in six test
+    // recordings; 40 of 60 with this sentence, and no more word errors).
+    std::string prompt = language == "ru" ? "Говорим о " : "We talk about ";
     bool first = true;
     for (std::size_t i = 0; i < terms; ++i) {
         bool repeated = false;
@@ -62,7 +65,7 @@ std::string Dictionary::initial_prompt(std::size_t terms, std::string_view langu
         prompt += (first ? "" : ", ") + terms_[i];
         first = false;
     }
-    return prompt;
+    return prompt + ".";
 }
 
 std::size_t Dictionary::terms_that_fit(const std::function<std::size_t(const std::string&)>& count, std::string_view language,

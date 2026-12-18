@@ -43,7 +43,8 @@ HERE = Path(__file__).resolve().parent
 # These mirror native/dictionary.hpp and dictionary.cpp (Dictionary::initial_prompt); a
 # test keeps them equal.
 PROMPT_TERM_BUDGET = 176
-PROMPT_PREFIXES = ("Термины: ", "Terms: ")
+# The lead-ins LocalSTT puts before the terms, and the period after them (dictionary.cpp).
+PROMPT_PREFIXES = ("Говорим о ", "We talk about ")
 BLOCKLIST = "dictionary-blocklist.txt"
 CHANGES = "dictionary-changes.log"
 BACKUPS = "dictionary-backups"
@@ -141,7 +142,7 @@ def prompt_tokens(tokenizer: Tokenizer, terms: list[str]) -> int:
     if not terms:
         return 0
     listed = ", ".join(prompt_terms(terms))
-    return max(len(tokenizer.encode(" " + prefix + listed)) for prefix in PROMPT_PREFIXES)
+    return max(len(tokenizer.encode(" " + prefix + listed + ".")) for prefix in PROMPT_PREFIXES)
 
 
 # --- Files --------------------------------------------------------------------------------

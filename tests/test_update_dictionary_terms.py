@@ -90,9 +90,9 @@ class UpdateDictionaryTermsTests(unittest.TestCase):
         self.assertIn("would drop Claude", out)
         self.assertEqual(folder.data()["terms"], ["Kimi", "Claude"], "dry run writes nothing")
 
-        # "Terms: Kimi, BE, Tokyo3" is 7 words and marks; Windows needs 9.
+        # "We talk about Kimi, BE, Tokyo3." is 9 words and marks; Windows needs 11.
         update_budget = update.PROMPT_TERM_BUDGET
-        update.PROMPT_TERM_BUDGET = 8
+        update.PROMPT_TERM_BUDGET = 10
         try:
             code, out = folder.run()
         finally:

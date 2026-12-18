@@ -37,6 +37,21 @@ struct Vad {
     }
 };
 }
+// The frame (10 ms) between seek+from and seek+to at the centre of the quietest 0.3 s, as an
+// offset from seek: where a window can end without cutting a word in half.
+static size_t quiet_cut(const std::vector<float>& audio,size_t seek,size_t from,size_t to){
+    constexpr size_t frame=160,span=30;
+    const size_t first=seek+from-span/2,frames=to-from+span;
+    std::vector<double> energy(frames,0);
+    for(size_t f=0;f<frames;++f){const size_t start=(first+f)*frame;for(size_t i=start;i<std::min(audio.size(),start+frame);++i)energy[f]+=double(audio[i])*audio[i];}
+    double sum=0;for(size_t f=0;f<span;++f)sum+=energy[f];
+    size_t best=to;double lowest=1e300;
+    for(size_t f=0;;++f){
+        if(sum<lowest){lowest=sum;best=from+f;}   // energy[f, f+span) is centred on frame seek+from+f
+        if(f+span>=frames)break;sum+=energy[f+span]-energy[f];
+    }
+    return std::clamp(best,from,to);
+}
 struct Ct2Backend::Impl {
     Config& cfg;std::unique_ptr<ct::models::Whisper> model;std::unique_ptr<Tokenizer> tokenizer;Vad vad;Json metadata,gpu;std::vector<size_t> initial_prompt,russian_prompt;fs::path vad_path;
     Impl(Config& c):cfg(c){}
@@ -99,7 +114,11 @@ Result Ct2Backend::transcribe(const std::vector<float>& input,std::string langua
     }
     std::string complete;
     while(seek<total_frames&&!stopped()){
-        const size_t count=std::min(size_t(3000),total_frames-seek);std::vector<float> chunk(features.n_mels*3000,0);
+        // A window is at most 30 s. When more audio follows, it ends in the quietest 0.3 s of its
+        // last 10 s rather than at exactly 30 s, which cut words in half: the first window's text
+        // stopped before them and the next started after them (a 64 s dictation lost a phrase).
+        size_t count=std::min(size_t(3000),total_frames-seek);
+        if(total_frames-seek>3000)count=quiet_cut(audio,seek,2000,3000);std::vector<float> chunk(features.n_mels*3000,0);
         for(size_t m=0;m<features.n_mels;++m)std::copy_n(features.data.begin()+m*features.frames+seek,count,chunk.begin()+m*3000);
         ct::StorageView view({1,ct::dim_t(features.n_mels),3000},chunk);auto encoded=p.model->encode(view,false).get();if(stopped())break;
         if(language=="auto"){language=pick_language(p.model->detect_language(encoded)[0].get(),cfg.value("allowed_languages",Json::array()));out.json["language"]=language;}
