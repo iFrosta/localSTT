@@ -389,13 +389,13 @@ so the daily update below never adds it again. From a terminal the same is
 ### Daily update
 
 `update_dictionary_terms.py` keeps the term list in step with what you dictate. Once a
-day it reads the last 30 days of history and adds, after your own terms, Latin-script
+day it reads the last 7 days of history (what LocalSTT keeps by default) and adds, after your own terms, Latin-script
 names that came up at least 5 times in at least 3 dictations: acronyms (`RPC`), words
 with digits or inner capitals (`USB3`, `SyncDev`) and names written with a capital in
 the middle of a sentence. Ordinary lower-case words, anything in the blocklist, and
 Latin spellings of a Russian word (`Zabral` for `забрал`) are skipped. Your own terms
 are never moved or removed; the ones it added are listed under `auto_terms` and go
-again once they are said less than twice in 30 days. Replacements are never added. A
+again once they are said less than twice in 7 days. Replacements are never added. A
 term goes in only if the whole list still fits the 176 prompt tokens kept for it, as
 the model's own tokenizer counts them, so the app never drops one.
 

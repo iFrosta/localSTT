@@ -1,7 +1,7 @@
 """Keep dictionary.json's term list in step with what you actually dictate.
 
-Run once a day (install-dictionary-update.ps1 schedules it). It reads the last 30 days of
-history.jsonl and adds, at the end of "terms", Latin-script names that keep coming up:
+Run once a day (install-dictionary-update.ps1 schedules it). It reads the last 7 days of
+history.jsonl (the 7 days LocalSTT keeps by default) and adds, at the end of "terms", Latin-script names that keep coming up:
 acronyms (RPC, BE), words with digits or inner capitals (USB3, SyncDev) and names that
 are written with a capital letter in the middle of a sentence (Windows). Everything else
 is left alone:
@@ -433,7 +433,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remove-replacement", action="append", default=[], metavar="PHRASE", help="remove a replacement")
     parser.add_argument("--state", type=Path, help="LocalSTT's data folder (default %%APPDATA%%\\LocalSTT)")
     parser.add_argument("--tokenizer", type=Path, help="the model's tokenizer.json")
-    parser.add_argument("--days", type=int, default=30, help="how far back to look (default 30)")
+    # Matches LocalSTT's default history retention: older entries are deleted anyway.
+    parser.add_argument("--days", type=int, default=7, help="how far back to look (default 7, LocalSTT's history retention)")
     parser.add_argument("--min-count", type=int, default=5, help="times a word must occur to be added (default 5)")
     parser.add_argument("--min-dictations", type=int, default=3, help="separate dictations it must occur in (default 3)")
     parser.add_argument("--keep-count", type=int, default=2, help="an added term is dropped below this count (default 2)")
