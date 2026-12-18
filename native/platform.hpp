@@ -12,7 +12,8 @@ Target capture_target();
 bool target_matches(Target target);
 bool modifiers_down();
 // Returns UTF-16 code units actually sent. Never changes the foreground window.
-std::size_t type_text(Target target, std::wstring_view text, double interval_seconds);
+// burst: characters per SendInput call; interval_seconds is the pause between calls.
+std::size_t type_text(Target target, std::wstring_view text, double interval_seconds, std::size_t burst = 128);
 bool clipboard_text(std::wstring_view text);
 // Seconds of silence at the end of 16 kHz samples: trailing 50 ms windows whose RMS stays
 // below threshold, counted up to max_seconds.

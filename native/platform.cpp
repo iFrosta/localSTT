@@ -105,10 +105,10 @@ bool modifiers_down() {
     return false;
 }
 
-std::size_t type_text(Target target, std::wstring_view text, double interval_seconds) {
+std::size_t type_text(Target target, std::wstring_view text, double interval_seconds, std::size_t burst) {
     // One SendInput call per burst: the per-character sleep used to cap typing at the
     // system timer rate (about 64 characters a second), whatever the interval said.
-    constexpr std::size_t burst = 128;
+    burst = std::max<std::size_t>(1, burst);
     std::size_t sent = 0;
     std::vector<INPUT> inputs;
     inputs.reserve((burst + 1) * 2);

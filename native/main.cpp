@@ -66,6 +66,15 @@ void live_recognition(LiveIO& io,Service& service,LiveDictation& live,std::strin
     };
     io.correct=[&service](std::wstring text){return service.engine.correct(std::move(text));};
 }
+// Typing waits until every modifier and hotkey key is up (at most 2 s): a character typed
+// while Ctrl, Alt or Win is still held becomes a shortcut. False if they stayed down.
+bool keys_released(std::atomic<bool>* cancelled){for(int i=0;i<100&&(modifiers_down()||chord_held());++i){if(cancelled&&*cancelled)return false;Sleep(20);}return !modifiers_down()&&!chord_held();}
+// Types the whole text in chunks, as delivery does; returns how much of it went out. Shared by
+// dictation delivery and localstt-cli --type, which tests typing into a window.
+size_t type_all(Target target,std::wstring_view text,const Json& cfg,std::atomic<bool>* cancelled,size_t burst=128){
+    size_t pos=0;while(pos<text.size()&&(!cancelled||!cancelled->load())){auto n=std::min(size_t(512),text.size()-pos);if(n&&text[pos+n-1]>=0xd800&&text[pos+n-1]<=0xdbff&&pos+n<text.size())++n;auto count=type_text(target,text.substr(pos,n),cfg.value("typewrite_interval_seconds",.001),burst);pos+=count;if(count<n)break;}
+    return pos;
+}
 class Api {
     httplib::Server server_;std::thread thread_;Service& service_;std::atomic<bool>& ready_;
 public:
@@ -137,7 +146,7 @@ class App {
     }
     void remember(std::wstring text){std::lock_guard lock(text_mutex_);last_=std::move(text);std::ofstream f(cfg_.state_dir/L"last-transcript.txt",std::ios::binary|std::ios::trunc);f<<utf8(last_);}
     void deliver(Target target,std::wstring text,const Json& cfg,std::atomic<bool>* cancelled=nullptr){
-        for(int i=0;i<100&&(modifiers_down()||chord_held());++i){if(cancelled&&*cancelled)return;Sleep(20);}
+        keys_released(cancelled);
         if(cancelled&&*cancelled)return;
         bool sent=false;
         // Paste borrows the clipboard and gives the old contents back unless the
@@ -145,7 +154,7 @@ class App {
         const bool keep=cfg.value("copy_to_clipboard",false);
         if(target_matches(target)&&!modifiers_down()&&!chord_held()){
             if(cfg.value("delivery_method","typewrite")=="paste")sent=paste_text(target,text,!keep,cfg.value("paste_restore_delay_seconds",0.8));
-            else {size_t pos=0;while(pos<text.size()&&(!cancelled||!cancelled->load())){auto n=std::min(size_t(512),text.size()-pos);if(n&&text[pos+n-1]>=0xd800&&text[pos+n-1]<=0xdbff&&pos+n<text.size())++n;auto count=type_text(target,std::wstring_view(text).substr(pos,n),cfg.value("typewrite_interval_seconds",.001));pos+=count;if(count<n)break;}sent=pos==text.size();if(sent&&keep)clipboard_text(text);}
+            else {sent=type_all(target,text,cfg,cancelled)==text.size();if(sent&&keep)clipboard_text(text);}
         }
         if(!sent&&(!cancelled||!cancelled->load())){clipboard_text(text);notify("Focus changed or input blocked. Transcript copied to clipboard.");}
     }
@@ -274,11 +283,23 @@ public:
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}
 int entry(int argc,wchar_t** argv){
     std::map<std::wstring,std::wstring> options;for(int i=1;i<argc;++i){std::wstring key=argv[i];if(!key.starts_with(L"--"))throw std::runtime_error("Unknown argument");options[key]=(i+1<argc&&!std::wstring(argv[i+1]).starts_with(L"--"))?argv[++i]:L"";}
-    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
+    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
     if(options.contains(L"--version")){std::cout<<"LocalSTT "<<version<<" (native, CTranslate2 4.8.2; no Python)\n";return 0;}
     fs::path state=options.contains(L"--state-dir")?fs::path(options[L"--state-dir"]):default_state();
     fs::path root=options.contains(L"--root")?fs::path(options[L"--root"]):executable_dir();fs::create_directories(state);set_log_dir(state/L"logs");Config cfg(state,root);
     Json override=Json::object();if(options.contains(L"--port"))override["api_port"]=std::stoi(options[L"--port"]);if(options.contains(L"--language"))override["language"]=utf8(options[L"--language"]);if(options.contains(L"--model-path"))override["native_model_path"]=utf8(options[L"--model-path"]);if(options.contains(L"--beam-size"))override["beam_size"]=std::stoi(options[L"--beam-size"]);if(!override.empty())cfg.update(override);
+    if(options.contains(L"--type")){
+        // Types a UTF-8 file into a window the caller names, the way dictation delivery types,
+        // for testing delivery. It types only if that window is in front, and stops if it is
+        // not any more (type_text checks before every burst).
+        auto text=read_text(fs::path(options[L"--type"]));if(!text)throw std::runtime_error("Cannot read the text to type");
+        const auto window=reinterpret_cast<HWND>(static_cast<uintptr_t>(std::stoull(options[L"--window"])));
+        if(GetForegroundWindow()!=window){std::cout<<Json({{"error","the window to type into is not in front"}}).dump()<<'\n';return 2;}
+        const auto target=capture_target();const auto wide_text=wide(*text);const auto began=std::chrono::steady_clock::now();
+        const bool released=keys_released(nullptr);const size_t burst=options.contains(L"--burst")?std::stoul(options[L"--burst"]):128;size_t sent=released?type_all(target,wide_text,cfg.snapshot(),nullptr,burst):0;
+        std::cout<<Json({{"sent",sent},{"total",wide_text.size()},{"keys_released",released},{"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()},{"interval",cfg.snapshot().value("typewrite_interval_seconds",.001)},{"burst",burst}}).dump()<<'\n';
+        return sent==wide_text.size()?0:1;
+    }
     if(options.contains(L"--devices")){std::cout<<Recorder::devices().dump(2)<<'\n';return 0;}
     if(options.contains(L"--microphone-test")){Recorder recorder;recorder.start(cfg.snapshot());Sleep(500);recorder.stop();double seconds=recorder.duration();std::cout<<Json({{"microphone_ok",seconds>.1},{"captured_seconds",seconds}}).dump()<<'\n';return seconds>.1?0:1;}
     if(options.contains(L"--simulate-live")||options.contains(L"--transcribe")||options.contains(L"--serve")||options.contains(L"--self-test")||options.contains(L"--cleanup-model")){
