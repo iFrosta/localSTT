@@ -65,6 +65,14 @@ std::string load_cleanup_prompt(const fs::path& path);
 bool is_hallucination(std::wstring_view segment);
 // The same for decoder output. A segment cut inside a UTF-8 sequence is never dropped.
 bool is_hallucination(std::string_view utf8_segment);
+// Whisper's sign of a repetition loop: the decoded text's UTF-8 bytes over their deflate
+// size (Whisper uses zlib; Windows' MSZIP is deflate too). Above repetition_ratio_limit a
+// decode is retried at a higher temperature, as Whisper does.
+double compression_ratio(std::string_view utf8_text);
+inline constexpr double repetition_ratio_limit = 2.4;
+// The last resort for a loop that survives every retry: six or more copies in a row of the
+// same 1-30 characters, containing a letter, keep one ("мейн-эн-эн-эн-…" -> "мейн-эн").
+std::wstring collapse_repeats(std::wstring_view text);
 
 // The prompt of one 30-second window: the pinned terms first, then as much of the text
 // already transcribed as still fits, newest last. Text never pushes the terms out.

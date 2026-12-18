@@ -107,10 +107,23 @@ Result Ct2Backend::transcribe(const std::vector<float>& input,std::string langua
         if(auto context=window_prompt(language=="ru"?p.russian_prompt:p.initial_prompt,previous);!context.empty()){prompt.push_back(tok.id("<|startofprev|>"));prompt.insert(prompt.end(),context.begin(),context.end());}prompt.insert(prompt.end(),start_sequence.begin(),start_sequence.end());
         ct::models::WhisperOptions opts;opts.beam_size=beam?beam:cfg.value("beam_size",5);opts.return_scores=true;opts.return_no_speech_prob=true;
         ct::models::WhisperGenerationResult result;double avg=-100;float temperature=0;
+        // Whisper's temperature fallback: a decode is retried warmer when it is unlikely
+        // (average log-probability below -1) or a repetition loop (compression ratio above
+        // 2.4: "мейн-эн-эн-эн-…"), unless it is probably silence. If no attempt passes, the
+        // most likely one that is not a loop is kept, else the most likely one.
+        struct Attempt{ct::models::WhisperGenerationResult result;double avg;float temperature;bool loop;};std::vector<Attempt> attempts;
         for(int attempt=0;attempt<=5&&!stopped();++attempt){temperature=attempt*.2f;if(attempt){opts.beam_size=1;opts.num_hypotheses=5;opts.sampling_topk=0;opts.sampling_temperature=temperature;}
             result=p.model->generate(encoded,std::vector<std::vector<size_t>>{prompt},opts)[0].get();if(result.sequences_ids.empty())break;
-            size_t len=result.sequences_ids[0].size();avg=result.scores.empty()?0:result.scores[0]*len/double(len+1);if(avg>=-1||result.no_speech_prob>.6)break;
+            size_t len=result.sequences_ids[0].size();avg=result.scores.empty()?0:result.scores[0]*len/double(len+1);
+            std::vector<size_t> spoken;for(auto t:result.sequences_ids[0])if(t<eot)spoken.push_back(t);
+            const bool loop=compression_ratio(tok.decode(spoken))>repetition_ratio_limit;
+            bool retry=loop||avg<-1;if(result.no_speech_prob>.6&&avg<-1)retry=false;
+            if(!retry){attempts.clear();break;}
+            if(loop)log("decode at temperature "+std::to_string(temperature).substr(0,3)+" was a repetition loop; retrying warmer");
+            attempts.push_back({result,avg,temperature,loop});
         }
+        if(!attempts.empty()&&!stopped()){auto best=attempts.begin();for(auto it=attempts.begin();it!=attempts.end();++it)if((best->loop&&!it->loop)||(best->loop==it->loop&&it->avg>best->avg))best=it;
+            result=best->result;avg=best->avg;temperature=best->temperature;}
         if(stopped())break;if(result.sequences_ids.empty()||(result.no_speech_prob>.6&&avg<-1)){seek+=count;continue;}
         const auto& tokens=result.sequences_ids[0];std::vector<size_t> boundaries;for(size_t i=1;i<tokens.size();++i)if(tokens[i-1]>=timestamps&&tokens[i]>=timestamps)boundaries.push_back(i);
         const bool single_end=tokens.size()>=2&&tokens[tokens.size()-2]<timestamps&&tokens.back()>=timestamps;

@@ -85,6 +85,18 @@ int main(int argc, char** argv) {
         check(is_hallucination(std::string_view("\xd0\xa1\xd1\x83\xd0\xb1\xd1\x82\xd0\xb8\xd1\x82\xd1\x80\xd1\x8b \xd1\x81\xd0\xbe\xd0\xb7\xd0\xb4\xd0\xb0\xd0\xbb DimaTorzok")),
               "UTF-8 decoder output is checked");
         check(!is_hallucination(std::string_view("\xd0")), "A segment cut inside a UTF-8 sequence is kept");
+
+        // Repetition loops: the owner's "main на native-cpp" came back as "мейн-эн-эн-эн-…".
+        std::wstring loop = L"Смержи мейн";
+        for (int i = 0; i < 200; ++i) loop += L"-эн";
+        check(compression_ratio(utf8(loop)) > repetition_ratio_limit, "A repetition loop compresses far beyond 2.4");
+        for (const wchar_t* speech : {L"Слушай, прикольно, я увидел, я правильно понимаю, что ты импортируешь это просто через скрипт?",
+                                      L"The validator restarted at seven forty in the morning after the upgrade to version four point five."})
+            check(compression_ratio(utf8(speech)) < repetition_ratio_limit, "Ordinary dictation is not a loop");
+        check(collapse_repeats(loop) == L"Смержи мейн-эн", "A runaway loop keeps one copy");
+        check(collapse_repeats(L"Linux, Linux, Linux, Linux, Linux, Linux, Linux") == L"Linux, Linux", "Repeated words keep one copy");
+        for (const wchar_t* kept : {L"нет, нет, нет", L"ха-ха-ха", L"1000000 и 0000000", L"Ну.......", L"aaaa bbbb"})
+            check(collapse_repeats(kept) == kept, "Short repeats, digits and punctuation stay");
         // The term list takes what fits its budget from the top; the transcript fills the rest
         // of a window's prompt and never pushes the terms out.
         write_json(path, {{"terms", {"Claude", "Kimi", "tmux", "LocalSTT"}}});

@@ -162,10 +162,22 @@ void Engine::load() {
     log("Native model loaded: "+p.loaded.dump());
 }
 std::wstring Engine::correct(std::wstring text) const { std::lock_guard lock(p_->mutex); return p_->dictionary.apply(std::move(text)); }
+// Every transcript, dictated, live or from the API, passes here: a repetition loop that got past
+// the decoder's retries keeps one copy, in the text and in the word list live dictation types from.
+static void untangle(Result& r){
+    auto text=collapse_repeats(r.hypothesis.text);if(text!=r.hypothesis.text){log("collapsed a repetition loop in the transcript");r.hypothesis.text=std::move(text);}
+    auto& words=r.hypothesis.words;std::vector<Word> kept;
+    for(size_t i=0;i<words.size();){size_t skip=0;
+        for(size_t n=1;n<=4&&!skip&&i+n*6<=words.size();++n){size_t count=1;
+            while(i+(count+1)*n<=words.size()&&std::equal(words.begin()+i,words.begin()+i+n,words.begin()+i+count*n,[](const Word& a,const Word& b){return trim(a.text)==trim(b.text);}))++count;
+            if(count>=6){kept.insert(kept.end(),words.begin()+i,words.begin()+i+n);skip=count*n;}}
+        if(skip)i+=skip;else kept.push_back(words[i++]);}
+    words=std::move(kept);
+}
 Result Engine::transcribe(const std::vector<float>& audio,std::string language,int beam,bool words,std::atomic<bool>* cancel,std::string_view context) {
     auto& p=*p_; std::lock_guard lock(p.mutex);
     p.refresh_dictionary();
-    if(p.ct2){auto r=p.ct2->transcribe(audio,language,beam,words,cancel,context);r.hypothesis.text=p.dictionary.apply(r.hypothesis.text);r.json["text"]=utf8(r.hypothesis.text);return r;}
+    if(p.ct2){auto r=p.ct2->transcribe(audio,language,beam,words,cancel,context);untangle(r);r.hypothesis.text=p.dictionary.apply(r.hypothesis.text);r.json["text"]=utf8(r.hypothesis.text);return r;}
     if(!p.ctx)throw std::runtime_error("Model is not ready");
     const auto start=std::chrono::steady_clock::now(); auto cfg=p.config.snapshot();
     if(language.empty())language=cfg.value("language","auto"); if(language=="detect"||language=="autodetect")language="auto";
@@ -203,7 +215,7 @@ Result Engine::transcribe(const std::vector<float>& audio,std::string language,i
         }
         flush();
     }
-    r.hypothesis.text=p.dictionary.apply(trim(wide(text)));r.json["text"]=utf8(r.hypothesis.text);
+    r.hypothesis.text=trim(wide(text));untangle(r);r.hypothesis.text=p.dictionary.apply(r.hypothesis.text);r.json["text"]=utf8(r.hypothesis.text);
     r.json["language"]=p.whisper_lang_str_fn(p.whisper_full_lang_id_fn(p.ctx));r.json["processing_time"]=elapsed(start); return r;
 }
 Json Engine::health() const { std::lock_guard lock(p_->mutex); auto j=p_->loaded; if(!p_->ctx&&!p_->ct2)j={{"status","loading"},{"python_required",false}}; auto c=p_->config.snapshot();j["language"]=c["language"];j["live_dictation"]=c["live_dictation"];j["version"]=version;j["copy_to_clipboard"]=c["copy_to_clipboard"];

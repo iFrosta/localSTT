@@ -1,4 +1,5 @@
 #include "dictionary.hpp"
+#include <compressapi.h>
 #include <algorithm>
 #include <fstream>
 
@@ -171,6 +172,35 @@ bool is_hallucination(std::wstring_view segment) {
         if (text == phrase) return true;
     return false;
 }
+double compression_ratio(std::string_view text) {
+    if (text.empty()) return 0;
+    COMPRESSOR_HANDLE compressor = nullptr;
+    if (!CreateCompressor(COMPRESS_ALGORITHM_MSZIP, nullptr, &compressor)) return 0;
+    std::vector<unsigned char> out(text.size() * 2 + 1024);
+    SIZE_T size = 0;
+    const BOOL ok = Compress(compressor, text.data(), text.size(), out.data(), out.size(), &size);
+    CloseCompressor(compressor);
+    return ok && size ? double(text.size()) / double(size) : 0;
+}
+
+std::wstring collapse_repeats(std::wstring_view text) {
+    constexpr std::size_t copies = 6, longest = 30;
+    std::wstring out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        bool collapsed = false;
+        for (std::size_t length = 1; length <= longest && i + length * copies <= text.size() && !collapsed; ++length) {
+            const auto unit = text.substr(i, length);
+            if (std::none_of(unit.begin(), unit.end(), [](wchar_t c) { return IsCharAlphaW(c) != FALSE; })) continue;
+            std::size_t count = 1;
+            while (i + (count + 1) * length <= text.size() && text.substr(i + count * length, length) == unit) ++count;
+            if (count >= copies) { out.append(unit); i += count * length; collapsed = true; }
+        }
+        if (!collapsed) out.push_back(text[i++]);
+    }
+    return out;
+}
+
 bool is_hallucination(std::string_view utf8_segment) {
     try { return is_hallucination(std::wstring_view(wide(utf8_segment))); } catch (const std::exception&) { return false; }
 }
