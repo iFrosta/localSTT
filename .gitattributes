@@ -1,0 +1,6 @@
+# Line endings: the repository keeps LF. Windows checkouts get CRLF (core.autocrlf), and any
+# git, on Windows or in WSL, sees a CRLF working copy of an LF file as unchanged.
+* text=auto
+# Downloaded by native/setup.ps1 and checked against the SHA-256 in native/dependencies.json:
+# they stay byte for byte as downloaded (LF), with no line-ending conversion either way.
+native/licenses/* -text
