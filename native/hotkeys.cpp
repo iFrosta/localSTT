@@ -121,6 +121,28 @@ Bindings Bindings::from_config(const Json& config) {
     return result;
 }
 
+ChordTracker::Step ChordTracker::tick(const Bindings& bindings, const KeyChord& held, double now, Session session, bool mode_open, double tap_seconds) {
+    Step step;
+    const auto matched = bindings.match(held);
+    // Only a freshly completed chord starts or stops a recording. Keys pressed afterwards
+    // extend the chord already held and are not a second press.
+    if (matched && !matched_) {
+        pressed_ = now;
+        started_ = false;
+        if (session == Session::recording) step.stop = true;
+        else if (session == Session::idle) { seen_ = held; mode_ = *matched; started_ = true; step.start = mode_; }
+    }
+    // While the mode is open, the keys seen so far may complete a more specific chord.
+    else if (matched && started_ && mode_open) {
+        seen_.insert(held.begin(), held.end());
+        if (auto next = bindings.match(seen_); next && may_become(mode_, *next)) { mode_ = *next; step.mode = mode_; }
+    }
+    // Held past the tap threshold, letting go ends the recording (push to talk).
+    if (!matched && matched_ && started_ && session == Session::recording && now - pressed_ >= tap_seconds) step.stop = true;
+    matched_ = matched;
+    return step;
+}
+
 std::optional<std::string> Bindings::match(const KeyChord& held) const {
     std::optional<std::string> best;
     std::size_t best_size = 0;

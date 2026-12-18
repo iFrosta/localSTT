@@ -202,6 +202,12 @@ command, amber transcribing or cleaning up. A click on it, left or right, opens 
 Hold longer than `hotkey_tap_seconds` (0.45 s) and it behaves as push-to-talk; a shorter
 tap toggles instead.
 
+The chord that starts a recording sets its mode, and the mode stays. Other keys touched
+while it runs change nothing: a stray Alt never turns a dictation into a voice command,
+which takes its own chord pressed while nothing is recording. The one exception is
+Shift completing `Ctrl+Shift+Win` within `hotkey_mode_grace_seconds` (0.2 s) of
+`Ctrl+Win`, so a chord pressed key by key still becomes cleanup.
+
 ### Changing them
 
 `Settings → Hotkeys`. Click a field, press the combination, let go — the chord is

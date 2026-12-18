@@ -80,6 +80,66 @@ int main() {
         check(capture_window() == reinterpret_cast<HWND>(1), "Capture target set");
         set_capture_window(nullptr);
         check(!capture_window(), "Capture target cleared");
+
+        // The keyboard loop: what starts, stops and changes a session.
+        {
+            Bindings b;
+            b.modes = {{"dictation", {"ctrl", "win"}}, {"cleanup", {"ctrl", "shift", "win"}}, {"command", {"ctrl", "alt", "win"}}};
+            using S = ChordTracker::Session;
+            const double tap = .45, grace = .2;
+            // A session driven by ticks; it records once started, is busy after a stop.
+            struct Run {
+                ChordTracker t; const Bindings& b; S session = S::idle; double started = -1, now = 0; std::string mode; int starts = 0, stops = 0;
+                void at(double time, KeyChord held, double tap_seconds = .45, double grace_seconds = .2) {
+                    now = time;
+                    auto step = t.tick(b, held, now, session, session == S::recording && now - started < grace_seconds, tap_seconds);
+                    if (step.stop) { check(session == S::recording, "only a recording is stopped"); session = S::busy; ++stops; }
+                    if (step.start) { check(session == S::idle, "only an idle loop starts"); session = S::recording; started = now; mode = *step.start; ++starts; }
+                    if (step.mode) mode = *step.mode;
+                }
+            };
+            {   // Held dictation: a stray Alt, inside the grace period or later, never makes it a command.
+                Run r{{}, b};
+                r.at(0, {"ctrl"}); r.at(.05, {"ctrl", "win"}); r.at(.1, {"ctrl", "win", "alt"}); r.at(.15, {"ctrl", "win"});
+                r.at(1, {"ctrl", "win", "alt"}); r.at(1.1, {"ctrl", "win"}); r.at(2, {});
+                check(r.starts == 1 && r.mode == "dictation", "Alt during a held dictation is ignored");
+                check(r.stops == 1, "letting go after the tap threshold stops it");
+            }
+            {   // Alt stuck in the key state (a missed release) is the hook's business; with it
+                // reconciled the plain chord is a dictation, and with it held the full chord is a command.
+                Run r{{}, b};
+                r.at(0, {"ctrl", "alt", "win"});
+                check(r.starts == 1 && r.mode == "command", "Ctrl+Alt+Win from idle is a command");
+                r.at(.1, {"ctrl", "win"}); r.at(.12, {"ctrl", "shift", "win"});
+                check(r.mode == "command", "nothing turns a command into something else");
+            }
+            {   // A sloppy Ctrl+Win then Shift within the grace period is cleanup; Shift later is not.
+                Run r{{}, b};
+                r.at(0, {"ctrl", "win"}); r.at(.1, {"ctrl", "shift", "win"});
+                check(r.mode == "cleanup", "Shift completing the chord in time makes it cleanup");
+                Run late{{}, b};
+                late.at(0, {"ctrl", "win"}); late.at(.5, {"ctrl", "shift", "win"});
+                check(late.mode == "dictation", "Shift after the grace period changes nothing");
+            }
+            {   // Tap to start, tap again to stop; a chord while the session is busy does nothing.
+                Run r{{}, b};
+                r.at(0, {"ctrl", "win"}); r.at(.2, {});
+                check(r.starts == 1 && r.stops == 0, "a tap keeps recording");
+                r.at(3, {"ctrl", "win"});
+                check(r.stops == 1, "the next press stops it");
+                r.at(3.1, {}); r.at(3.5, {"ctrl", "alt", "win"});
+                check(r.starts == 1, "no new session while the last one finishes");
+                r.session = S::idle; r.at(4, {}); r.at(4.1, {"ctrl", "alt", "win"});
+                check(r.starts == 2 && r.mode == "command", "back to idle, the command chord starts a command");
+            }
+            {   // Pressing another binding's chord during a held recording is not a second press.
+                Run r{{}, b};
+                r.at(0, {"ctrl", "win"}); r.at(1, {"ctrl", "alt", "win"}); r.at(1.2, {"ctrl", "win"});
+                check(r.stops == 0 && r.mode == "dictation", "extending the held chord neither stops nor switches");
+            }
+            check(!ChordTracker::may_become("dictation", "command") && !ChordTracker::may_become("command", "dictation") &&
+                  ChordTracker::may_become("dictation", "cleanup"), "only dictation and cleanup trade places");
+        }
         std::cout << "Hotkey naming, matching and conflict tests passed\n";
         return 0;
     } catch (const std::exception& error) {

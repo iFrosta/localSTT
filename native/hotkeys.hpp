@@ -44,6 +44,29 @@ struct Bindings {
 // Returns the message to show, or nullopt when the settings can be saved.
 std::optional<std::string> hotkey_conflict(const Json& values);
 
+// The keyboard loop's decisions, apart from the recording they drive: which chord starts
+// which session, when it stops, and what may still change its mode.
+class ChordTracker {
+public:
+    // idle: nothing recording; recording: a chord would stop it; busy: it is finishing.
+    enum class Session { idle, recording, busy };
+    struct Step { std::optional<std::string> start; bool stop = false; std::optional<std::string> mode; };
+    // held: the keys down now. mode_open: the running session's mode is still being decided
+    // (the grace period after its start). tap_seconds: held longer, a release stops it.
+    Step tick(const Bindings& bindings, const KeyChord& held, double now, Session session, bool mode_open, double tap_seconds);
+    void reset() { matched_.reset(); started_ = false; }
+    // While the mode is being decided a sloppy Ctrl+Win then Shift still becomes cleanup,
+    // but nothing turns into a voice command or out of one: that takes its own chord,
+    // pressed while nothing is recording. A stray Alt never makes a dictation a command.
+    static bool may_become(std::string_view from, std::string_view to) { return from != to && from != "command" && to != "command"; }
+private:
+    std::optional<std::string> matched_;
+    KeyChord seen_;
+    std::string mode_;
+    double pressed_ = 0;
+    bool started_ = false;
+};
+
 // Records one chord: every key pressed until all of them are released again.
 class ChordRecorder {
 public:

@@ -104,8 +104,8 @@ class App {
     Config& cfg_;Service service_;Commands commands_;std::atomic<bool> ready_=false;Api api_;Ui ui_;
     std::shared_ptr<Session> session_;std::future<void> init_,maintenance_;std::atomic<bool> quitting_=false;
     std::mutex status_mutex_,text_mutex_;Json status_={{"state","loading"},{"ready",false}};std::wstring last_;
-    std::optional<std::string> matched_;KeyChord seen_;std::optional<Release> update_;bool bindings_logged_=false;
-    bool pending_=false,started_press_=false;std::chrono::steady_clock::time_point pressed_;std::string pending_mode_;Target pending_target_{};bool restart_=false;
+    ChordTracker chords_;std::optional<Release> update_;bool bindings_logged_=false;const std::chrono::steady_clock::time_point began_=std::chrono::steady_clock::now();
+    bool pending_=false;std::string pending_mode_;Target pending_target_{};bool restart_=false;
     std::chrono::steady_clock::time_point history_pruned_{};std::optional<std::string> history_keep_;
     // Dictation history older than history_keep is deleted on the first tick, hourly after
     // that, and as soon as the setting changes. It runs whether history is on or off, so
@@ -239,17 +239,19 @@ class App {
             log_bindings(bindings_logged_?"hotkeys rebound":"global hotkeys ready",cfg);bindings_logged_=true;
         }
         // A settings field is recording a chord; nothing pressed meanwhile is a hotkey.
-        if(capture_window()){matched_.reset();started_press_=false;cancel_requested=false;return;}
+        if(capture_window()){chords_.reset();cancel_requested=false;return;}
         if(cancel_requested.exchange(false)){pending_=false;cancel_session();}
-        auto keys_held=held();auto matched=bindings.match(keys_held);auto now=std::chrono::steady_clock::now();
-        // Only a freshly completed chord starts or stops a recording. Keys pressed
-        // afterwards (the Shift that turns dictation into cleanup) extend the chord
-        // already held and do not count as a second press.
-        if(matched&&!matched_){pressed_=now;started_press_=false;if(session_&&!session_->stop){session_->finish(false);pending_=false;}else if(!session_){seen_=keys_held;start(*matched,capture_target(),true);started_press_=true;}}
-        // The mode is whatever the keys seen during the grace period complete.
-        if(matched&&started_press_&&session_){seen_.insert(keys_held.begin(),keys_held.end());std::lock_guard lock(session_->mutex);if(!session_->mode_ready)session_->mode=bindings.match(seen_).value_or("dictation");}
-        if(!matched&&matched_&&started_press_&&session_&&!session_->stop&&std::chrono::duration<double>(now-pressed_).count()>=cfg.value("hotkey_tap_seconds",.45))session_->finish(false);
-        matched_=matched;
+        // The hook can miss a release (a key let go over an elevated window, or while the screen
+        // was locked); a key it still thinks is down turned Ctrl+Win into Ctrl+Alt+Win, a voice
+        // command. Windows' own key state settles it. A Win press the hook swallowed never
+        // reached Windows, so it is not asked about.
+        for(unsigned i=1;i<keys.size();++i)if(keys[i]&&!swallowed[i]&&!captured[i]&&!(GetAsyncKeyState(int(i))&0x8000)){keys[i]=false;log("hotkeys: "+key_name(i).value_or(std::to_string(i))+" was still marked as held; released");}
+        auto keys_held=held();const double now=std::chrono::duration<double>(std::chrono::steady_clock::now()-began_).count();
+        const auto session=!session_?ChordTracker::Session::idle:session_->stop?ChordTracker::Session::busy:ChordTracker::Session::recording;
+        auto step=chords_.tick(bindings,keys_held,now,session,session_&&!session_->mode_ready,cfg.value("hotkey_tap_seconds",.45));
+        if(step.stop&&session_){session_->finish(false);pending_=false;}
+        if(step.start){log("hotkeys: "+chord_label(keys_held)+" starts "+*step.start);start(*step.start,capture_target(),true);}
+        if(step.mode&&session_){std::lock_guard lock(session_->mutex);if(!session_->mode_ready){session_->mode=*step.mode;log("hotkeys: "+chord_label(keys_held)+" makes it "+*step.mode);}}
     }
 public:
     App(Config& c):cfg_(c),service_(c),commands_(c),api_(service_,ready_),ui_(c,{[this]{tick();},[this](std::string a){action(std::move(a));},[this]{std::lock_guard lock(status_mutex_);return status_;}}){}
