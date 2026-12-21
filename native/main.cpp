@@ -5,6 +5,7 @@
 #include "ui.hpp"
 #include "hotkeys.hpp"
 #include "updates.hpp"
+#include "evaluation.hpp"
 #include "vendor/httplib.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -166,6 +167,17 @@ class App {
         if(action=="repeat"){std::wstring text;{std::lock_guard lock(text_mutex_);text=last_;}deliver(target,text,cfg_.snapshot());return {!text.empty(),text.empty()?"No previous text":"Repeated last text",name};}
         return {false,"Unsupported LocalSTT action",name};
     }
+    // Settings -> Evaluation: the audio recognition was given, with what came out of it and how.
+    // After delivery, so it never delays typing; a failure is logged and nothing else happens.
+    void keep_for_evaluation(const Session& s,const std::vector<float>& audio,const Result& result,const std::wstring& recognised,bool live,const Json& extra={}){
+        const auto& c=s.config;if(!c.value("eval_recording",true)||audio.size()<8000)return;
+        try{Json info={{"mode",s.mode},{"live",live},{"text",utf8(recognised)},{"language",result.json.value("language",c.value("language","auto"))},{"language_setting",c.value("language","auto")},
+                {"model",result.json.value("model",c.value("model",""))},{"backend",result.json.value("backend","")},{"compute_type",result.json.value("compute_type",c.value("compute_type",""))},
+                {"beam_size",c.value("beam_size",5)},{"vad_filter",c.value("vad_filter",true)},{"duration",double(audio.size())/16000},{"processing_time",result.json.value("processing_time",0.0)},{"app_version",version}};
+            if(result.hypothesis.text!=recognised)info["delivered"]=utf8(result.hypothesis.text);info.update(extra);
+            save_evaluation(evaluation_dir(cfg_.state_dir),audio,std::move(info),c.value("eval_keep",50));
+        }catch(const std::exception&e){log(std::string("Evaluation recording not saved: ")+e.what());}
+    }
     void run_session(std::shared_ptr<Session> s){
         try{
             Result result;
@@ -183,6 +195,7 @@ class App {
                     if(s->focus_lost){clipboard_text(result.hypothesis.text);notify("Focus changed. Full transcript copied to clipboard.");}
                     else deliver(s->target,result.hypothesis.text.substr(s->live->delivered()),s->config,&s->cancel);
                 }else if(s->config.value("copy_to_clipboard",false)&&!result.hypothesis.text.empty())clipboard_text(result.hypothesis.text);
+                if(!s->cancel)keep_for_evaluation(*s,s->recorder.snapshot(),result,result.hypothesis.text,true,{{"live_decodes",stats->decodes}});
             }else{
                 std::optional<CommandMatch> match;
                 if(s->mode=="command"&&s->config.value("command_auto_stop",true)){
@@ -198,7 +211,7 @@ class App {
                     }
                 }else{std::unique_lock lock(s->mutex);s->changed.wait(lock,[&]{return s->stop.load()||s->cancel.load();});}
                 if(s->cancel)return;s->processing=true;state("transcribing");
-                if(!match)result=service_.transcribe(s->recorder.snapshot(),s->config.value("language","auto"),0,false,false,&s->cancel);
+                std::vector<float> audio;if(!match){audio=s->recorder.snapshot();result=service_.transcribe(audio,s->config.value("language","auto"),0,false,false,&s->cancel);}
                 if(s->cancel)return;
                 if(s->mode=="command"){
                     if(!match)match=commands_.match(result.json.value("text",""));
@@ -206,9 +219,11 @@ class App {
                     else {append_json(cfg_.state_dir/L"command-history.jsonl",{{"ts",timestamp()},{"text",result.json.value("text","")},{"matched",nullptr},{"executed",false},{"message","No command matched"}});notify("No command matched");}
                     return;
                 }
+                const auto recognised=normalize_ellipses(result.hypothesis.text);
                 if(s->mode=="cleanup"){state("cleanup");result.hypothesis.text=wide(service_.cleanup(result.json.value("text","")));}
                 result.finalize_text();
                 if(s->cancel)return;deliver(s->target,result.hypothesis.text,s->config,&s->cancel);
+                if(!s->cancel)keep_for_evaluation(*s,audio,result,recognised,false);
             }
             if(!s->cancel){remember(result.hypothesis.text);service_.record(result);}
         }catch(const std::exception&e){log(e.what());notify_error(e.what());}

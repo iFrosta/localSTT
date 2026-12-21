@@ -5,6 +5,7 @@
 #include "platform.hpp"
 #include "dictionary.hpp"
 #include "settings_fields.hpp"
+#include "evaluation.hpp"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -22,6 +23,7 @@
 #include <iomanip>
 #include <gdiplus.h>
 #include <windowsx.h>
+#include <mmsystem.h>
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -72,11 +74,13 @@ enum : int { nav_id=100, save_id=101, close_id=102, refresh_id=103, startup_id=1
     // Settings -> Dictionary: one Remove button per term, then per replacement.
     term_remove_id=5000, replacement_remove_id=6000, field_id=1000,
     // Settings -> History: one Copy button per entry.
-    copy_id=7000 };
+    copy_id=7000,
+    // Settings -> Evaluation: per recording, Play, Save correction, Correct as is, Delete and its text field.
+    eval_folder_id=130, eval_play_id=8000, eval_save_id=9000, eval_ok_id=10000, eval_delete_id=11000, eval_edit_id=12000 };
 enum Section : int { general_section, audio_section, hotkeys_section, delivery_section, commands_section, cleanup_section,
-    dictionary_section, history_section, performance_section, api_section, health_section, advanced_section };
-const std::vector<std::wstring> section_names = {L"General",L"Audio",L"Hotkeys",L"Delivery",L"Voice commands",L"AI cleanup",L"Dictionary",L"History",L"Performance",L"API",L"Health",L"Advanced"};
-const std::vector<wchar_t> section_icons={0xe713,0xe720,0xe8d7,0xe765,0xe90a,0xe945,0xe82d,0xe81c,0xe916,0xe774,0xe95e,0xe115};
+    dictionary_section, history_section, evaluation_section, performance_section, api_section, health_section, advanced_section };
+const std::vector<std::wstring> section_names = {L"General",L"Audio",L"Hotkeys",L"Delivery",L"Voice commands",L"AI cleanup",L"Dictionary",L"History",L"Evaluation",L"Performance",L"API",L"Health",L"Advanced"};
+const std::vector<wchar_t> section_icons={0xe713,0xe720,0xe8d7,0xe765,0xe90a,0xe945,0xe82d,0xe81c,0xe9d9,0xe916,0xe774,0xe95e,0xe115};
 const std::vector<std::vector<Field>>& fields = settings_fields();
 std::wstring window_text(HWND window) {
     int count = GetWindowTextLengthW(window);
@@ -161,7 +165,7 @@ struct Ui::Impl {
     struct PopupRow { std::wstring text,hint; wchar_t icon=0; int action=0; bool checked=false,separator=false; };
     std::vector<Binding> bindings; std::vector<HWND> children,nav_buttons; std::vector<Position> positions;
     std::vector<Card> cards; std::vector<InputFrame> input_frames; std::map<HWND,Widget> widgets;
-    std::vector<std::string> command_names,dictionary_terms,dictionary_replacements; std::vector<std::wstring> copy_texts; std::vector<PopupRow> popup_rows; HWND popup_choice=nullptr;
+    std::vector<std::string> command_names,dictionary_terms,dictionary_replacements; std::vector<std::wstring> copy_texts; std::vector<EvalRecording> eval_rows; std::vector<HWND> eval_edits; std::vector<PopupRow> popup_rows; HWND popup_choice=nullptr;
     int popup_hover=-1,popup_scroll=0,popup_width=340; POINT popup_origin{};
     HWND save_button=nullptr,discard_button=nullptr,config_link=nullptr,version_link=nullptr;
     // The hotkey field recording a chord, if any; the keyboard hook feeds it.
@@ -182,7 +186,7 @@ struct Ui::Impl {
         if(!h)throw std::runtime_error("Cannot create settings control");widgets.emplace(h,std::move(value));if(parent==panel){children.push_back(h);positions.push_back({h,x,y,width,height});}return h;
     }
     HWND button(const wchar_t* title,int id,int y,int x=0,int width=220,bool primary=false){Widget w;w.text=title;w.primary=primary;return widget(panel,id,std::move(w),x,y,width,32);}
-    void clear_panel(){stop_capture();for(auto h:children)DestroyWindow(h);children.clear();positions.clear();bindings.clear();cards.clear();input_frames.clear();command_names.clear();dictionary_terms.clear();dictionary_replacements.clear();copy_texts.clear();}
+    void clear_panel(){stop_capture();for(auto h:children)DestroyWindow(h);children.clear();positions.clear();bindings.clear();cards.clear();input_frames.clear();command_names.clear();dictionary_terms.clear();dictionary_replacements.clear();copy_texts.clear();eval_rows.clear();eval_edits.clear();}
     int measure(std::wstring_view text,int width,HFONT face){if(text.empty())return 0;HDC dc=GetDC(panel?panel:settings);auto old=SelectObject(dc,face);RECT r{0,0,px(width),0};DrawTextW(dc,text.data(),static_cast<int>(text.size()),&r,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);SelectObject(dc,old);ReleaseDC(panel?panel:settings,dc);return logical(r.bottom)+1;}
     int add_card(std::wstring title,std::wstring description,int& y,int control_width=0,COLORREF title_color=foreground){int text_width=content_width-28-(control_width?control_width+20:0);int text_height=measure(title,text_width,font)+(description.empty()?0:4+measure(description,text_width,small_font));int height=std::max(64,text_height+28);cards.push_back({{0,y,content_width,y+height},std::move(title),std::move(description),text_width,title_color});int old=y;y+=height+6;return old;}
     void info(std::wstring title,std::wstring description,int& y,COLORREF c=foreground){add_card(std::move(title),std::move(description),y,0,c);}
@@ -260,6 +264,41 @@ struct Ui::Impl {
     std::wstring cleanup_detail(const Json& rec){if(!rec.is_object())return describe(rec);auto chord=hotkey_hint(config.snapshot(),"hotkey_cleanup");std::wstring detail=rec.value("reachable",false)?L"Ollama is available.":L"Ollama is not responding. Cleanup dictation"+(chord.empty()?std::wstring():L" ("+wide(chord)+L")")+L" needs Ollama running. Plain dictation works without it.";if(rec.contains("pull"))detail+=L"\nSuggested model: "+wide(rec.value("pull",std::string()));if(rec.contains("budget_gb"))detail+=L"\nEstimated memory available: "+number(rec.value("budget_gb",0.0),1)+L" GB";if(rec.contains("best_installed")&&rec["best_installed"].is_string())detail+=L"\nInstalled and suitable: "+wide(rec["best_installed"].get<std::string>());return detail;}
     std::wstring health_detail(const Json& check){auto detail=check.value("detail",Json());auto name=check.value("name",std::string());if(detail.is_array()){std::wstring result;for(auto& item:detail)if(item.is_object()&&item.contains("name")){if(!result.empty())result+=L"\n";result+=wide(item["name"].get<std::string>());}return result.empty()?L"No microphone found. Check Windows microphone permissions and connect an input device.":result;}if(!detail.is_object())return describe(detail);if(name.find("Ollama")!=std::string::npos)return cleanup_detail(detail);if(detail.contains("model"))return L"Model: "+wide(detail.value("model",std::string()))+L"\n"+wide(detail.value("compute_type",std::string()))+L" on "+wide(detail.value("gpu",detail.value("device",std::string())))+L"\nEngine: "+wide(detail.value("backend",std::string()));if(detail.contains("vram_bytes"))return wide(detail.value("name",std::string("NVIDIA GPU")))+L"\nVideo memory: "+number(detail.value("vram_bytes",0.0)/1073741824.0,1)+L" GB";return describe(detail);}
     void performance_cards(const Json& report,int& y){auto transcription=report.value("transcription",Json::object()),cleanup=report.value("cleanup",Json::object());if(transcription.empty()&&cleanup.empty()){info(L"Nothing measured yet",L"Dictate once and come back to see recognition and cleanup timings.",y);return;}if(!transcription.empty()){double audio=transcription.value("audio_seconds",0.0),processing=transcription.value("processing_seconds",0.0),rtf=transcription.value("realtime_factor",0.0);std::wstring body=number(audio,1)+L" s of speech transcribed in "+number(processing)+L" s";if(rtf>0)body+=L" — "+number(1/rtf,1)+L"× faster than real time";body+=L"\nReal-time factor: "+number(rtf)+L". Lower is faster.";body+=L"\n"+std::to_wstring(transcription.value("chars",0))+L" characters · "+wide(transcription.value("model",std::string()))+L" · "+wide(transcription.value("compute_type",std::string()))+L" · beam "+std::to_wstring(transcription.value("beam_size",5));body+=L"\n"+date(transcription);info(L"Last dictation",body,y);auto session=transcription.value("session",Json::object());int count=session.value("transcription_count",0);if(count)info(L"Since LocalSTT started",std::to_wstring(count)+L" dictation(s), "+number(session.value("total_audio_duration",0.0),1)+L" s of audio\nAverage "+number(session.value("average_processing_time",0.0))+L" s per dictation · real-time factor "+number(session.value("realtime_factor",0.0)),y);}if(!cleanup.empty()){info(L"Last AI cleanup",std::to_wstring(cleanup.value("tokens",0))+L" tokens in "+number(cleanup.value("generate_seconds",0.0))+L" s — "+number(cleanup.value("tokens_per_second",0.0),1)+L" tokens per second\n"+wide(cleanup.value("model",std::string()))+L" · "+number(cleanup.value("total_seconds",0.0))+L" s end to end\n"+date(cleanup),y);}}
+    // Settings -> Evaluation: each kept recording with what was recognised, a field for the
+    // correct text and its buttons. What is saved there is what eval_benchmark.py scores against.
+    void evaluation_page(int& y){
+        const auto dir=evaluation_dir(config.state_dir);
+        y+=10;button(L"Open folder",eval_folder_id,y,0,180);button(L"Refresh list",refresh_id,y,188,180);y+=48;
+        eval_rows=list_evaluations(dir);
+        const auto checked=std::count_if(eval_rows.begin(),eval_rows.end(),[](const EvalRecording& r){return r.reference.has_value();});
+        info(L"Your own test set",L"Correct what was misheard and press Save, or press Correct as is when nothing was. Only checked recordings count. Then compare models on them from the LocalSTT folder:\npython3 eval_benchmark.py --model large-v3 --model large-v3-turbo\n"+std::to_wstring(eval_rows.size())+L" recordings, "+std::to_wstring(checked)+L" checked.",y);
+        if(eval_rows.empty()){info(L"Nothing recorded yet",config.snapshot().value("eval_recording",true)?L"Dictate something and come back.":L"Turn on Keep recordings for evaluation above.",y);return;}
+        for(size_t i=0;i<eval_rows.size();++i){
+            const auto& r=eval_rows[i];const auto& meta=r.info;const auto recognised=wide(meta.value("text",std::string()));
+            std::wstring title=date(meta)+L"  ·  "+number(meta.value("duration",meta.value("audio_seconds",0.0)),1)+L" s  ·  "+wide(meta.value("model",std::string()))+(meta.value("live",false)?L"  ·  live":L"")+(meta.value("mode",std::string())=="cleanup"?L"  ·  cleanup":L"");
+            std::wstring description=r.reference?(*r.reference==recognised?L"✓  Checked: recognised correctly.":L"✓  Checked. Recognised as:\n"+recognised):L"Not checked yet. The field below holds what was recognised.";
+            const int top=add_card(r.reference?L"✓  "+title:title,description,y,80);button(L"Play",eval_play_id+static_cast<int>(i),top+(y-top-6-32)/2,content_width-14-80,80);
+            const std::wstring text=r.reference.value_or(recognised);std::wstring shown;for(wchar_t c:text){if(c==L'\n'&&(shown.empty()||shown.back()!=L'\r'))shown+=L'\r';shown+=c;}
+            const int height=std::clamp(measure(shown.empty()?L" ":shown,content_width-18,font)+14,32,160);
+            HWND edit=CreateWindowExW(0,L"EDIT",shown.c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN,px(9),px(y+7),px(content_width-18),px(height-14),panel,reinterpret_cast<HMENU>(static_cast<INT_PTR>(eval_edit_id+i)),GetModuleHandleW(nullptr),nullptr);
+            if(!edit)throw std::runtime_error("Cannot create settings control");
+            SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);SetWindowSubclass(edit,edit_procedure,1,reinterpret_cast<DWORD_PTR>(this));
+            children.push_back(edit);positions.push_back({edit,9,y+7,content_width-18,height-14});input_frames.push_back({edit,{0,y,content_width,y+height}});eval_edits.push_back(edit);y+=height+8;
+            button(L"Save correction",eval_save_id+static_cast<int>(i),y,0,160,!r.reference);button(L"Correct as is",eval_ok_id+static_cast<int>(i),y,168,140);button(L"Delete",eval_delete_id+static_cast<int>(i),y,316,100);y+=32+22;
+        }
+    }
+    void evaluation_command(int id){
+        const auto dir=evaluation_dir(config.state_dir);const int keep=scroll;
+        auto index=[&](int base){return static_cast<size_t>(id-base);};
+        try{
+            if(id>=eval_play_id&&id<eval_play_id+static_cast<int>(eval_rows.size())){PlaySoundW(eval_rows[index(eval_play_id)].audio.c_str(),nullptr,SND_FILENAME|SND_ASYNC|SND_NODEFAULT);footer_message=L"Playing";InvalidateRect(settings,nullptr,FALSE);return;}
+            if(id>=eval_save_id&&id<eval_save_id+static_cast<int>(eval_rows.size())){auto text=window_text(eval_edits[index(eval_save_id)]);std::erase(text,L'\r');if(trim(text).empty()){footer_message=L"The correct text is empty; use Delete for a recording with no speech";InvalidateRect(settings,nullptr,FALSE);return;}set_evaluation_reference(dir,eval_rows[index(eval_save_id)].id,text);footer_message=L"Correct text saved";}
+            else if(id>=eval_ok_id&&id<eval_ok_id+static_cast<int>(eval_rows.size())){const auto& r=eval_rows[index(eval_ok_id)];set_evaluation_reference(dir,r.id,wide(r.info.value("text",std::string())));footer_message=L"Marked as recognised correctly";}
+            else if(id>=eval_delete_id&&id<eval_delete_id+static_cast<int>(eval_rows.size())){if(MessageBoxW(settings,L"Delete this recording and its text?",L"LocalSTT",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;PlaySoundW(nullptr,nullptr,0);delete_evaluation(dir,eval_rows[index(eval_delete_id)].id);footer_message=L"Recording deleted";}
+            else return;
+        }catch(const std::exception&e){footer_message=wide(e.what());}
+        build_section(section);scroll_to(keep);
+    }
     void build_section(int next){
         clear_panel();section=next;scroll=0;RECT r{};GetClientRect(panel,&r);content_width=std::max(430,logical(r.right)-16);Json values=config.snapshot();values.update(pending);int y=0;
         for(auto& f:fields[section])add_field(f,y,values);
@@ -288,6 +327,7 @@ struct Ui::Impl {
             auto replacements=data.value("replacements",Json::object());for(auto it=replacements.begin();it!=replacements.end();++it){if(!it.value().is_string())continue;card_button(wide(it.key())+L"  →  "+wide(it.value().get<std::string>()),L"",L"Remove",replacement_remove_id+static_cast<int>(dictionary_replacements.size()),y,100);dictionary_replacements.push_back(it.key());}
         }
         if(section==history_section){y+=10;button(L"Open history file",history_file_id,y,0,180);button(L"Clear history…",history_clear_id,y,188,180);y+=48;std::ifstream stream(config.state_dir/"history.jsonl");std::string line;std::deque<Json> rows;while(std::getline(stream,line)){try{rows.push_back(Json::parse(line));if(rows.size()>100)rows.pop_front();}catch(...){}}if(rows.empty())info(L"No dictations saved",L"Enable history above to keep transcripts with their date and time.",y);else for(auto it=rows.rbegin();it!=rows.rend();++it)copy_card(date(*it),wide(it->value("text",std::string())),y);}
+        if(section==evaluation_section)evaluation_page(y);
         if(section==performance_section){y+=10;auto report=read_json(config.state_dir/"performance.json");performance_cards(report,y);button(L"Refresh measurements",refresh_id,y);y+=44;}
         if(section==api_section){y+=10;info(L"Local transcription API",L"POST /v1/audio/transcriptions\nGET /health  ·  GET /metrics\nUse multipart form data with an audio file. Response formats: json or text.",y);}
         if(section==health_section){button(L"Run self-test",selftest_id,y,0,160,true);button(L"Refresh report",refresh_id,y,168,160);y+=48;auto report=read_json(config.state_dir/"preflight.json");if(report.empty())info(L"Health not checked yet",L"Run the self-test to check your model, GPU, microphone and cleanup service.",y);else{for(auto& check:report.value("checks",Json::array())){bool ok=check.value("ok",false);info(std::wstring(ok?L"✓  ":L"!  ")+wide(check.value("name",std::string("Check"))),health_detail(check),y,ok?accent:RGB(255,153,164));}if(report.contains("ts"))info(L"Last checked",wide(report["ts"].get<std::string>()),y);}y+=8;button(L"Open log folder",logs_id,y);y+=44;}
@@ -354,6 +394,7 @@ struct Ui::Impl {
         if(id>=400&&id<400+static_cast<int>(section_names.size())){stage();build_section(id-400);return;}
         if(id>=field_id&&id<field_id+static_cast<int>(bindings.size())){auto& bind=bindings[id-field_id];if(event!=BN_CLICKED&&event!=CBN_SELCHANGE&&event!=EN_CHANGE)return;if(std::string(bind.field.kind)=="hotkey"){hotkey_clicked(bind.control);return;}if(std::string(bind.field.key)=="live_dictation"){auto value=field_value(bind);config.update(Json{{"live_dictation",value}});pending["live_dictation"]=value;footer_message=L"Live dictation applied";action("config-saved");show_save_buttons();}else field_changed();if(settings)InvalidateRect(settings,nullptr,FALSE);return;}
         if(id>=copy_id&&id<copy_id+static_cast<int>(copy_texts.size())){copy_text(id-copy_id);return;}
+        if(section==evaluation_section&&id>=eval_play_id&&id<eval_edit_id){evaluation_command(id);return;}
         if(id>=term_remove_id&&id<term_remove_id+static_cast<int>(dictionary_terms.size())){auto term=dictionary_terms[id-term_remove_id];if(MessageBoxW(settings,(L"Remove \u201c"+wide(term)+L"\u201d from the dictionary? It also goes on the blocklist, so the daily update will not add it again.").c_str(),L"LocalSTT",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;remove_term(config.editable_file(L"dictionary.json"),config.state_dir,config.install_dir,term);footer_message=L"Removed "+wide(term);int keep=scroll;build_section(section);scroll_to(keep);return;}
         if(id>=replacement_remove_id&&id<replacement_remove_id+static_cast<int>(dictionary_replacements.size())){auto phrase=dictionary_replacements[id-replacement_remove_id];if(MessageBoxW(settings,(L"Remove the replacement for \u201c"+wide(phrase)+L"\u201d?").c_str(),L"LocalSTT",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;remove_replacement(config.editable_file(L"dictionary.json"),config.state_dir,phrase);footer_message=L"Removed the replacement for "+wide(phrase);int keep=scroll;build_section(section);scroll_to(keep);return;}
         if(id>=3000&&id<3000+static_cast<int>(command_names.size())){set_command_enabled(config,command_names[id-3000],widgets.at(GetDlgItem(panel,id)).checked);action("config-saved");return;}
@@ -364,7 +405,7 @@ struct Ui::Impl {
         case version_link_id:if(!version_url.empty())open_url(version_url);else{stage();build_section(general_section);}break;
         case update_id:{auto update=status().value("update",Json());if(update.is_object())open_url(update.value("url",std::string()));break;}
         case prompt_id:{auto path=config.editable_file(L"cleanup-prompt.txt");open_file(settings,path);footer_message=L"Editing "+path.wstring();InvalidateRect(settings,nullptr,FALSE);break;}
-        case commands_file_id:open_file(settings,config.editable_file(L"commands.json"));break;case aliases_id:open_file(settings,config.state_dir/"app-aliases.json");break;case dictionary_id:open_file(settings,config.editable_file(L"dictionary.json"));break;case blocklist_id:open_file(settings,dictionary_blocklist(config.state_dir,config.install_dir));break;case dictionary_log_id:{auto path=dictionary_changes(config.state_dir);if(!fs::exists(path))std::ofstream(path,std::ios::binary);open_file(settings,path);break;}case config_file_id:open_file(settings,config.state_dir/"config.json");break;case logs_id:open_file(settings,config.state_dir/"logs");break;case history_file_id:open_file(settings,config.state_dir/"history.jsonl");break;case command_history_id:open_file(settings,config.state_dir/"command-history.jsonl");break;
+        case commands_file_id:open_file(settings,config.editable_file(L"commands.json"));break;case aliases_id:open_file(settings,config.state_dir/"app-aliases.json");break;case dictionary_id:open_file(settings,config.editable_file(L"dictionary.json"));break;case blocklist_id:open_file(settings,dictionary_blocklist(config.state_dir,config.install_dir));break;case dictionary_log_id:{auto path=dictionary_changes(config.state_dir);if(!fs::exists(path))std::ofstream(path,std::ios::binary);open_file(settings,path);break;}case config_file_id:open_file(settings,config.state_dir/"config.json");break;case logs_id:open_file(settings,config.state_dir/"logs");break;case eval_folder_id:{auto dir=evaluation_dir(config.state_dir);std::error_code ec;fs::create_directories(dir,ec);open_file(settings,dir);break;}case history_file_id:open_file(settings,config.state_dir/"history.jsonl");break;case command_history_id:open_file(settings,config.state_dir/"command-history.jsonl");break;
         case selftest_id:action("selftest");break;case rebuild_id:action("rebuild-index");break;case pull_id:save();action("pull-model");break;case history_clear_id:if(MessageBoxW(settings,L"Delete saved transcript history?",L"LocalSTT",MB_YESNO|MB_ICONQUESTION)==IDYES){std::ofstream(config.state_dir/"history.jsonl",std::ios::trunc);build_section(section);}break;
         case start_id:action("start");break;case cleanup_id:action("cleanup");break;case command_id:action("command");break;case stop_id:action("stop");break;case cancel_id:action("cancel");break;case repeat_id:action("repeat");break;case settings_id:show_settings();break;case restart_id:action("restart");break;case quit_id:action("quit");DestroyWindow(host);break;
         case live_id:config.update(Json{{"live_dictation",!config.snapshot().value("live_dictation",false)}});action("config-saved");break;case russian_id:config.update(Json{{"language","ru"}});action("config-saved");notification("","Language: ru");break;case english_id:config.update(Json{{"language","en"}});action("config-saved");notification("","Language: en");break;case auto_id:config.update(Json{{"language","auto"}});action("config-saved");notification("","Language: auto");break;case typewrite_id:config.update(Json{{"delivery_method","typewrite"}});action("config-saved");notification("","Delivery: typewrite");break;case paste_id:config.update(Json{{"delivery_method","paste"}});action("config-saved");notification("","Delivery: paste");break;

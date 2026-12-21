@@ -14,6 +14,7 @@ const std::vector<std::vector<Field>>& settings_fields() {
         {{"ollama_model",L"Cleanup model","nullable",0,0,L"",L"Runs on the same GPU as Whisper, so it has to fit in what is left. Empty selects automatically."},{"ollama_base_url",L"Ollama address","text"},{"ollama_timeout_seconds",L"Request timeout","number",1,600,L"",L"Maximum time to wait for cleanup, in seconds."}},
         {},
         {{"history_enabled",L"Keep a history of dictations","bool",0,0,L"",L"Records every transcript with its date and time. Off by default."},{"history_keep",L"Keep history for","choice",0,0,L"1d|3d|7d|14d|30d|forever",L"Older entries are deleted when LocalSTT starts and every hour after, and right away when this is saved."}},
+        {{"eval_recording",L"Keep recordings for evaluation","bool",0,0,L"",L"Saves the audio of each dictation, live ones included, with what was recognised, in %APPDATA%\\LocalSTT\\eval. Check them below, then compare models on your own voice with eval_benchmark.py. Applies to the next dictation."},{"eval_keep",L"Unchecked recordings to keep","int",1,1000,L"",L"The oldest unchecked recording is deleted when a new one would exceed this. Checked ones stay until you delete them."}},
         {{"performance_tracking",L"Measure performance","bool",0,0,L"",L"Records how long the last dictation and cleanup took."}},
         {{"api_host",L"Host","text",0,0,L"",L"Restart required."},{"api_port",L"Port","int",1,65535,L"",L"OpenAI-compatible endpoint for other tools. Restart required."}},
         {},

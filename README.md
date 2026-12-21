@@ -25,6 +25,7 @@ is native C++: no Python, no virtual environment, no CUDA Toolkit at runtime.
 - [Settings](#settings)
 - [Delivery and the clipboard](#delivery-and-the-clipboard)
 - [Dictionary](#dictionary)
+- [Evaluation: your own test set](#evaluation-your-own-test-set)
 - [AI cleanup](#ai-cleanup)
 - [Voice commands](#voice-commands)
 - [HTTP API](#http-api)
@@ -247,6 +248,7 @@ restart; everything else applies on save.
 | **AI cleanup** | Which Ollama model, whether it fits in the VRAM left over, and a download button |
 | **Dictionary** | Every term and replacement in `dictionary.json`, each with a Remove button |
 | **History** | Off by default. On, every transcript is kept with its timestamp, for as long as `Keep history for` says: 1, 3, 7 (the default), 14 or 30 days, or forever; `Copy` on an entry, or a right-click on it, puts its full text on the clipboard |
+| **Evaluation** | Recordings of recent dictations kept to compare models on your own voice: play each, correct what was misheard or confirm it, delete the rest ([more](#evaluation-your-own-test-set)) |
 | **Performance** | How long the last dictation and cleanup took |
 | **API** | Host and port |
 | **Health** | The full self-test, re-runnable |
@@ -405,6 +407,39 @@ the file before each dictation, so nothing needs restarting. It runs in WSL (pyt
 `.\install-dictionary-update.ps1` schedules it daily at 13:00, a missed day runs at the
 next sign-in, and `.\install-dictionary-update.ps1 -Remove` turns it off.
 `python3 update_dictionary_terms.py --dry-run` shows what the next run would change.
+
+---
+
+## Evaluation: your own test set
+
+Which model, beam or setting recognises *your* voice best is a question only your own
+recordings answer. With `Settings → Evaluation → Keep recordings for evaluation` on (the
+default for now), LocalSTT keeps the audio of each dictation, live ones included, in
+`%APPDATA%\LocalSTT\eval`: `<id>.wav` (16 kHz mono, exactly what recognition got) and
+`<id>.json` (what was recognised, model, language, beam, voice filter, timings). The
+newest 50 unchecked recordings are kept; older ones are deleted as new ones arrive.
+
+To check them, open `Settings → Evaluation`. Each recording has `Play`, a field holding
+what was recognised, and three buttons: correct the field and press `Save correction`,
+press `Correct as is` when nothing was misheard, or `Delete` it (a cough, an accidental
+tap). The correct text is saved next to the audio as `<id>.ref.txt`. Checked recordings
+are not deleted by the limit; they stay until you delete them.
+
+Then compare models on them, from the LocalSTT folder (Python 3, standard library only;
+in WSL or Windows):
+
+```
+python3 eval_benchmark.py                                   # the configured model
+python3 eval_benchmark.py --model large-v3 --model large-v3-turbo
+python3 eval_benchmark.py --model large-v3 --beam-size 1 -v  # -v: each recording, reference and result
+python3 eval_benchmark.py --live                             # through live dictation, in real time
+```
+
+It reports word and character error rates (case, punctuation and ё ignored), the same
+for English terms inside Russian speech (words in Latin script), and speed. Whisper runs
+through `localstt-cli.exe --transcribe-list`, with your dictionary and settings and
+without touching `config.json` or the history. Other models (GigaAM, Parakeet, ...) plug
+in as a small program in their own venv: see [eval_adapters](eval_adapters/README.md).
 
 ---
 
@@ -631,6 +666,7 @@ Everything the app writes lives in `%APPDATA%\LocalSTT`, never in the install fo
 | `history.jsonl` | Dictation history, if you turn it on; entries older than `Keep history for` (7 days by default) are deleted |
 | `command-history.jsonl` | What voice commands did |
 | `performance.json` | Timings for the last dictation |
+| `eval\` | Audio of recent dictations and the correct text you gave them ([Evaluation](#evaluation-your-own-test-set)) |
 | `preflight.json` | The last self-test result |
 | `update-check.json` | When updates were last checked, and the answer |
 | `app-index.json`, `app-aliases.json` | The launcher's index and your name overrides |
@@ -739,6 +775,9 @@ The Windows application uses CTranslate2 and Win32. Linux support would require 
   (`Settings → History → Keep history for`: 1 to 30 days, or forever). The cleanup runs
   when LocalSTT starts, every hour and when the setting is saved, and it also clears
   entries left over from a time history was on.
+- Recordings for evaluation are **on** for now: the audio of the last 50 dictations, and
+  any you checked, stays in `%APPDATA%\LocalSTT\eval` until deleted. Turn it off in
+  `Settings → Evaluation`; delete the folder to remove what was kept.
 - The clipboard is left alone by default.
 - Voice commands can only run what is listed in `commands.json`. Speech never executes an
   arbitrary shell command.
