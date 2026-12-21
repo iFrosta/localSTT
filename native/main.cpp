@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <array>
+#include <algorithm>
 #include <condition_variable>
 using namespace localstt;
 using namespace std::chrono_literals;
@@ -284,11 +285,16 @@ public:
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}
 int entry(int argc,wchar_t** argv){
     std::map<std::wstring,std::wstring> options;for(int i=1;i<argc;++i){std::wstring key=argv[i];if(!key.starts_with(L"--"))throw std::runtime_error("Unknown argument");options[key]=(i+1<argc&&!std::wstring(argv[i+1]).starts_with(L"--"))?argv[++i]:L"";}
-    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
+    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
     if(options.contains(L"--version")){std::cout<<"LocalSTT "<<version<<" (native, CTranslate2 4.8.2; no Python)\n";return 0;}
     fs::path state=options.contains(L"--state-dir")?fs::path(options[L"--state-dir"]):default_state();
     fs::path root=options.contains(L"--root")?fs::path(options[L"--root"]):executable_dir();fs::create_directories(state);set_log_dir(state/L"logs");Config cfg(state,root);
-    Json override=Json::object();if(options.contains(L"--port"))override["api_port"]=std::stoi(options[L"--port"]);if(options.contains(L"--language"))override["language"]=utf8(options[L"--language"]);if(options.contains(L"--model-path"))override["native_model_path"]=utf8(options[L"--model-path"]);if(options.contains(L"--beam-size"))override["beam_size"]=std::stoi(options[L"--beam-size"]);if(!override.empty())cfg.update(override);
+    Json override=Json::object();if(options.contains(L"--port"))override["api_port"]=std::stoi(options[L"--port"]);if(options.contains(L"--language"))override["language"]=utf8(options[L"--language"]);if(options.contains(L"--model-path"))override["native_model_path"]=utf8(options[L"--model-path"]);if(options.contains(L"--beam-size"))override["beam_size"]=std::stoi(options[L"--beam-size"]);
+    if(options.contains(L"--model"))override["model"]=utf8(options[L"--model"]);if(options.contains(L"--compute-type"))override["compute_type"]=utf8(options[L"--compute-type"]);
+    // A one-off run (a benchmark, a test) uses its options without saving them into config.json;
+    // only the tray application keeps them, as before.
+    const bool one_off=std::ranges::any_of(std::array{L"--transcribe",L"--transcribe-list",L"--simulate-live",L"--serve",L"--self-test",L"--type",L"--devices",L"--microphone-test"},[&](const wchar_t* o){return options.contains(o);});
+    if(!override.empty()){if(one_off)cfg.override_for_run(override);else cfg.update(override);}
     if(options.contains(L"--type")){
         // Types a UTF-8 file into a window the caller names, the way dictation delivery types,
         // for testing delivery. It types only if that window is in front, and stops if it is
@@ -303,7 +309,7 @@ int entry(int argc,wchar_t** argv){
     }
     if(options.contains(L"--devices")){std::cout<<Recorder::devices().dump(2)<<'\n';return 0;}
     if(options.contains(L"--microphone-test")){Recorder recorder;recorder.start(cfg.snapshot());Sleep(500);recorder.stop();double seconds=recorder.duration();std::cout<<Json({{"microphone_ok",seconds>.1},{"captured_seconds",seconds}}).dump()<<'\n';return seconds>.1?0:1;}
-    if(options.contains(L"--simulate-live")||options.contains(L"--transcribe")||options.contains(L"--serve")||options.contains(L"--self-test")||options.contains(L"--cleanup-model")){
+    if(options.contains(L"--simulate-live")||options.contains(L"--transcribe")||options.contains(L"--transcribe-list")||options.contains(L"--serve")||options.contains(L"--self-test")||options.contains(L"--cleanup-model")){
         Service s(cfg);s.engine.load();
         if(options.contains(L"--cleanup-model")){auto rec=s.cleanup_recommendation();std::string model=utf8(options[L"--cleanup-model"]);if(model.empty())model=rec["best_installed"].is_string()?rec["best_installed"].get<std::string>():rec.value("pull","");if(model.empty())throw std::runtime_error("No cleanup model could be selected");if(options.contains(L"--pull")||options.contains(L"--apply")){Json change={{"ollama_model",model}};if(options.contains(L"--timeout"))change["ollama_timeout_seconds"]=std::stod(options[L"--timeout"]);if(options.contains(L"--pull"))s.pull_cleanup(model);cfg.update(change);}rec["selected"]=model;std::cout<<rec.dump(2)<<'\n';return 0;}
         if(options.contains(L"--simulate-live")){
@@ -321,6 +327,18 @@ int entry(int argc,wchar_t** argv){
             live.run(io);speaker.join();
             Json out={{"file",utf8(options[L"--simulate-live"])},{"audio_seconds",seconds},{"finished_at",elapsed()},{"text",utf8(live.text())},{"typed",typed},{"decodes",stats->decodes},{"processing_seconds",stats->processing},{"beam",LiveDictation::beam}};
             auto text=out.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;
+        }
+        if(options.contains(L"--transcribe-list")){
+            // Many recordings with the model loaded once, for benchmarks: LIST is a JSON array of
+            // {"file": path, "language": "ru"|"en"|"auto"}; one result per entry, in order.
+            // Nothing is added to history or performance.json.
+            auto list=read_json(fs::path(options[L"--transcribe-list"]),Json::array());if(!list.is_array())throw std::runtime_error("--transcribe-list expects a JSON array");
+            Json results=Json::array();
+            for(const auto& item:list){const auto file=item.is_string()?item.get<std::string>():item.value("file",std::string());Json row={{"file",file}};
+                try{auto r=s.transcribe(decode_audio(fs::path(wide(file))),item.is_object()?item.value("language",std::string()):std::string(),0,false,false);r.finalize_text();
+                    row.update(r.json);row["beam_size"]=cfg.snapshot().value("beam_size",5);}catch(const std::exception&e){row["error"]=e.what();}
+                std::cerr<<file<<": "<<row.value("processing_time",0.0)<<" s\n";results.push_back(std::move(row));}
+            auto text=results.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}else std::cout<<text<<'\n';return 0;
         }
         if(options.contains(L"--transcribe")){auto r=s.transcribe(decode_audio(options[L"--transcribe"]));if(options.contains(L"--cleanup")){r.hypothesis.text=wide(s.cleanup(r.json.value("text","")));r.finalize_text();}auto text=r.json.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;}
         if(options.contains(L"--self-test")){auto r=s.preflight();Commands commands(cfg);r["commands"]=commands.statuses();write_json(state/L"preflight.json",r);std::cout<<r.dump(2)<<'\n';return r.value("ok",false)?0:1;}

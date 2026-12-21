@@ -47,6 +47,9 @@ public:
     Config(fs::path state, fs::path root);
     Json snapshot() const;
     void update(const Json& values);
+    // Applies values to this process only; config.json is not written. For command-line
+    // runs (--transcribe, --simulate-live, ...) that must not change the user's settings.
+    void override_for_run(const Json& values);
     void reload();
     // commands.json, dictionary.json and cleanup-prompt.txt: the copy next to
     // config.json when there is one, else the one shipped in the install folder.

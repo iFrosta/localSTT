@@ -130,5 +130,6 @@ fs::path Config::editable_file(std::wstring_view name) const {
     if(!fs::exists(own,ec)&&fs::exists(current,ec)) fs::copy_file(current,own,fs::copy_options::skip_existing);
     return own;
 }
+void Config::override_for_run(const Json& values) { std::lock_guard lock(mutex_); auto next=data_; next.update(values); validate(next); data_=std::move(next); }
 void Config::update(const Json& values) { std::lock_guard lock(mutex_); auto next=data_; next.update(values); validate(next); write_json(state_dir/L"config.json",next); data_=std::move(next); }
 }

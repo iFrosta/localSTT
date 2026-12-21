@@ -628,7 +628,7 @@ Hugging Face уже есть подходящая модель, установк
 ## Как устроено
 
 Одна программа на C++20, собранная дважды: `LocalSTT.exe` без консоли для трея и
-`localstt-cli.exe` с консолью для скриптов (`--transcribe`, `--simulate-live`, `--type`, `--serve`, `--self-test`,
+`localstt-cli.exe` с консолью для скриптов (`--transcribe`, `--transcribe-list`, `--simulate-live`, `--type`, `--serve`, `--self-test`,
 `--devices`, `--cleanup-model`; полный список даёт `--help`). Исходники в `native\`:
 
 | Файл | Что внутри |

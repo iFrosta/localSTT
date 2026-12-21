@@ -645,7 +645,7 @@ matching model already in the Hugging Face cache instead of downloading it again
 ## How it is built
 
 One C++20 program, built twice: `LocalSTT.exe` without a console for the tray, and
-`localstt-cli.exe` with one for scripts (`--transcribe`, `--simulate-live`, `--type`, `--serve`, `--self-test`,
+`localstt-cli.exe` with one for scripts (`--transcribe`, `--transcribe-list`, `--simulate-live`, `--type`, `--serve`, `--self-test`,
 `--devices`, `--cleanup-model`; `--help` lists them). The sources are in `native\`:
 
 | File | What |
