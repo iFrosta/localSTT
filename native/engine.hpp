@@ -5,7 +5,11 @@
 #include <atomic>
 #include <memory>
 namespace localstt {
-struct Result { Json json; Hypothesis hypothesis; };
+struct Result {
+    Json json;
+    Hypothesis hypothesis;
+    void finalize_text();
+};
 class Engine {
 public:
     Engine(Config& config); ~Engine();

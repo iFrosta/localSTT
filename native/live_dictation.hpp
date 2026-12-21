@@ -10,6 +10,8 @@
 
 namespace localstt {
 
+std::wstring normalize_ellipses(std::wstring_view text);
+
 struct Word {
     std::wstring text;
     double start, end;
@@ -77,6 +79,7 @@ private:
     bool stopping_ = false;
     bool cancelled_ = false;
     std::wstring text_;
+    bool pending_ellipsis_ = false;
     std::size_t delivered_ = 0;
     double offset_ = 0, spoken_ = 0;
     std::vector<Word> previous_;

@@ -223,7 +223,18 @@ Json Engine::health() const { std::lock_guard lock(p_->mutex); auto j=p_->loaded
 Json Engine::gpu_info() const { std::lock_guard lock(p_->mutex); return p_->gpu; }
 Service::Service(Config& c):engine(c),config_(c){}
 void Service::shutdown(){http_stopping=true;std::lock_guard lock(clients_mutex);for(auto client:clients)client->stop();}
-Result Service::transcribe(const std::vector<float>& a,std::string l,int b,bool w,bool rec,std::atomic<bool>* cancel,std::string_view context){auto r=engine.transcribe(a,l,b,w,cancel,context);if(rec&&(!cancel||!cancel->load()))record(r);return r;}
+void Result::finalize_text() {
+    hypothesis.text = normalize_ellipses(hypothesis.text);
+    json["text"] = utf8(hypothesis.text);
+}
+Result Service::transcribe(const std::vector<float>& a,std::string l,int b,bool w,bool rec,std::atomic<bool>* cancel,std::string_view context){
+    auto r=engine.transcribe(a,l,b,w,cancel,context);
+    if(rec&&(!cancel||!cancel->load())) {
+        r.finalize_text();
+        record(r);
+    }
+    return r;
+}
 Json Service::metrics() const {std::lock_guard lock(mutex_);return {{"transcription_count",count_},{"total_audio_duration",duration_},{"average_processing_time",count_?processing_/count_:0},{"realtime_factor",duration_?processing_/duration_:0}};}
 void Service::performance(const std::string& key,Json data) { std::lock_guard lock(mutex_); try{auto path=config_.state_dir/L"performance.json";auto all=read_json(path);all[key]=std::move(data);write_json(path,all);}catch(const std::exception&e){log(e.what());} }
 void Service::record(const Result& r) {

@@ -46,6 +46,26 @@ struct Script {
 
 int main() {
     try {
+        check(normalize_ellipses(L"договоритесь о шине общения и... да.") == L"договоритесь о шине общения и да.", "spoken hesitation");
+        check(normalize_ellipses(L"… Да…нет ... Может быть……") == L"Да нет. Может быть.", "leading, internal and final pauses");
+        check(normalize_ellipses(L"Что?... Да…! Ну..., ладно...\nПока…") == L"Что? Да! Ну, ладно.\nПока.", "preserve punctuation and line breaks");
+        check(normalize_ellipses(L"v1.2.3, 127.0.0.1, 1.5, ../file.txt.") == L"v1.2.3, 127.0.0.1, 1.5, ../file.txt.", "ordinary dots");
+        check(normalize_ellipses(L"...…") == L"", "pause only");
+        {
+            Script s;
+            auto heard = say({{L" И...", 0, .4}, {L" да", .8, 1.2}});
+            s.steps = {{1.5, 0, heard}, {2, 0, heard}};
+            s.last = say({{L" Да", .2, .5}});
+            s.run();
+            check(!s.deliveries.empty() && s.deliveries.front() == L"И" && s.typed == L"И да" && s.live.text() == s.typed, "defer punctuation between live chunks");
+        }
+        {
+            Script s;
+            s.last.text = L"Без… меток. . .";
+            s.steps = {{2, 0, s.last}};
+            s.run();
+            check(s.typed == L"Без меток." && s.live.text() == s.typed, "live fallback without word timestamps");
+        }
         {   // A sentence is typed once two decodes agree on it and speech goes on after it.
             Script s;
             s.steps = {{2.0, 0, say({{L" Hello", 0, .4}, {L" there.", .4, .9}, {L" How", 1.3, 1.6}, {L" are", 1.6, 1.9}})},

@@ -41,7 +41,48 @@ bool ends_clause(std::wstring_view word) {
     word = trim(word);
     return !word.empty() && std::wstring_view(L",;:").find(word.back()) != std::wstring_view::npos;
 }
+
+// A pause inside a phrase becomes a space. At a sentence boundary keep one period.
+// Live input may end in the middle of a phrase, so defer its trailing pause.
+bool append_normalized(std::wstring& out, std::wstring_view text) {
+    constexpr std::wstring_view spaces = L" \t\u00a0";
+    constexpr std::wstring_view punctuation = L",.!?:;)]}\u00bb\u201d";
+    const auto start = out.size();
+    while (!text.empty()) {
+        const auto mark = text.find_first_of(L".\u2026");
+        out.append(text.substr(0, mark));
+        if (mark == text.npos) break;
+        text.remove_prefix(mark);
+        std::size_t n = 0, dots = 0;
+        while (n < text.size() && (text[n] == L'.' || text[n] == L'\u2026')) {
+            dots += text[n++] == L'.' ? 1 : 3;
+            while (n < text.size() && spaces.find(text[n]) != spaces.npos) ++n;
+        }
+        if (dots < 3) {
+            out.append(text.substr(0, n));
+            text.remove_prefix(n);
+            continue;
+        }
+        while (out.size() > start && spaces.find(out.back()) != spaces.npos) out.pop_back();
+        text.remove_prefix(n);
+        if (out.empty() || out.back() == L'\n' || out.back() == L'\r') continue;
+        const bool period = std::wstring_view(L",.!?:;").find(out.back()) == text.npos;
+        if (text.empty()) return period;
+        const bool newline = text.front() == L'\n' || text.front() == L'\r';
+        if (period && (newline || starts_capital(text))) out += L'.';
+        if (!newline && punctuation.find(text.front()) == punctuation.npos) out += L' ';
+    }
+    return false;
 }
+}
+
+std::wstring normalize_ellipses(std::wstring_view text) {
+    std::wstring out;
+    out.reserve(text.size());
+    if (append_normalized(out, text)) out += L'.';
+    return out;
+}
+
 void LiveDictation::stop() {
     std::lock_guard lock(mutex_);
     stopping_ = true;
@@ -57,9 +98,14 @@ void LiveDictation::cancel() {
 void LiveDictation::append(std::wstring_view part) {
     part = trim(part);
     if (part.empty()) return;
-    constexpr std::wstring_view punctuation = L",.!?:;)]}";
+    // Never edit a suffix already typed into the target window.
+    if (!text_.empty() && text_.back() == L'.')
+        while (!part.empty() && part.front() == L'.') part = trim(part.substr(1));
+    if (part.empty()) return;
+    if (pending_ellipsis_ && starts_capital(part)) text_ += L'.';
+    constexpr std::wstring_view punctuation = L",.!?:;)]}\u2026";
     if (!text_.empty() && punctuation.find(part.front()) == punctuation.npos) text_ += L' ';
-    text_.append(part);
+    pending_ellipsis_ = append_normalized(text_, part);
 }
 
 namespace {
@@ -173,7 +219,7 @@ void LiveDictation::accept(Hypothesis result, const AudioWindow& window, double 
     // The rest of this decode is what the next one, of the shortened audio, is compared with.
     previous_.assign(std::make_move_iterator(words.begin() + count), std::make_move_iterator(words.end()));
     continued_.reset();
-    if (!sentence && !previous_.empty()) continued_ = std::wstring(trim(previous_[0].text));
+    if ((!sentence || pending_ellipsis_) && !previous_.empty()) continued_ = std::wstring(trim(previous_[0].text));
     if (flush) previous_.clear();
 }
 
@@ -205,6 +251,7 @@ void LiveDictation::run(const LiveIO& io, std::chrono::milliseconds poll) {
         }
         // Serializing delivery with cancellation prevents late keystrokes after cancel returns.
         // UI delivery must return promptly, reporting only the accepted UTF-16 code units.
+        if (final && duration < 0.15 && pending_ellipsis_) text_ += L'.';
         deliver(io);
         if (final && duration < 0.15) return;
         changed_.wait_for(lock, poll, [&] { return stopping_ || cancelled_; });

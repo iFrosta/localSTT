@@ -205,7 +205,8 @@ class App {
                     else {append_json(cfg_.state_dir/L"command-history.jsonl",{{"ts",timestamp()},{"text",result.json.value("text","")},{"matched",nullptr},{"executed",false},{"message","No command matched"}});notify("No command matched");}
                     return;
                 }
-                if(s->mode=="cleanup"){state("cleanup");auto text=service_.cleanup(result.json.value("text",""));result.json["text"]=text;result.hypothesis.text=wide(text);}
+                if(s->mode=="cleanup"){state("cleanup");result.hypothesis.text=wide(service_.cleanup(result.json.value("text","")));}
+                result.finalize_text();
                 if(s->cancel)return;deliver(s->target,result.hypothesis.text,s->config,&s->cancel);
             }
             if(!s->cancel){remember(result.hypothesis.text);service_.record(result);}
@@ -321,7 +322,7 @@ int entry(int argc,wchar_t** argv){
             Json out={{"file",utf8(options[L"--simulate-live"])},{"audio_seconds",seconds},{"finished_at",elapsed()},{"text",utf8(live.text())},{"typed",typed},{"decodes",stats->decodes},{"processing_seconds",stats->processing},{"beam",LiveDictation::beam}};
             auto text=out.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;
         }
-        if(options.contains(L"--transcribe")){auto r=s.transcribe(decode_audio(options[L"--transcribe"]));if(options.contains(L"--cleanup"))r.json["text"]=s.cleanup(r.json.value("text",""));auto text=r.json.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;}
+        if(options.contains(L"--transcribe")){auto r=s.transcribe(decode_audio(options[L"--transcribe"]));if(options.contains(L"--cleanup")){r.hypothesis.text=wide(s.cleanup(r.json.value("text","")));r.finalize_text();}auto text=r.json.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;}
         if(options.contains(L"--self-test")){auto r=s.preflight();Commands commands(cfg);r["commands"]=commands.statuses();write_json(state/L"preflight.json",r);std::cout<<r.dump(2)<<'\n';return r.value("ok",false)?0:1;}
         std::atomic<bool> ready=true;Api api(s,ready);if(!api.start(cfg.snapshot()))throw std::runtime_error("API port is busy");std::cout<<s.engine.health().dump()<<std::endl;
         int seconds=options.contains(L"--serve-seconds")?std::stoi(options[L"--serve-seconds"]):INT_MAX;for(int i=0;i<seconds;++i)Sleep(1000);return 0;
