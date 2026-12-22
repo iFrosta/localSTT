@@ -417,8 +417,8 @@ next sign-in, and `.\install-dictionary-update.ps1 -Remove` turns it off.
 ## Evaluation: your own test set
 
 Which model, beam or setting recognises *your* voice best is a question only your own
-recordings answer. With `Settings → Evaluation → Keep recordings for evaluation` on (the
-default for now), LocalSTT keeps the audio of each dictation, live ones included, in
+recordings answer. With `Settings → Evaluation → Keep recordings for evaluation` on (off by
+default), LocalSTT keeps the audio of each dictation, live ones included, in
 `%APPDATA%\LocalSTT\eval`: `<id>.wav` (16 kHz mono, exactly what recognition got) and
 `<id>.json` (what was recognised, model, language, beam, voice filter, timings). The
 newest 50 unchecked recordings are kept; older ones are deleted as new ones arrive.
@@ -779,9 +779,9 @@ The Windows application uses CTranslate2 and Win32. Linux support would require 
   (`Settings → History → Keep history for`: 1 to 30 days, or forever). The cleanup runs
   when LocalSTT starts, every hour and when the setting is saved, and it also clears
   entries left over from a time history was on.
-- Recordings for evaluation are **on** for now: the audio of the last 50 dictations, and
-  any you checked, stays in `%APPDATA%\LocalSTT\eval` until deleted. Turn it off in
-  `Settings → Evaluation`; delete the folder to remove what was kept.
+- Recordings for evaluation are **off** by default. When turned on in `Settings →
+  Evaluation`, the audio of the last 50 dictations, and any you checked, stays in
+  `%APPDATA%\LocalSTT\eval` until deleted; delete the folder to remove what was kept.
 - The clipboard is left alone by default.
 - Voice commands can only run what is listed in `commands.json`. Speech never executes an
   arbitrary shell command.

@@ -272,7 +272,7 @@ struct Ui::Impl {
         eval_rows=list_evaluations(dir);
         const auto checked=std::count_if(eval_rows.begin(),eval_rows.end(),[](const EvalRecording& r){return r.reference.has_value();});
         info(L"Your own test set",L"Correct what was misheard and press Save correction, or press Correct as is when nothing was. Only checked recordings count. Then compare models on them from the LocalSTT folder:\npython3 eval_benchmark.py --model large-v3 --model large-v3-turbo\n"+std::to_wstring(eval_rows.size())+L" recordings, "+std::to_wstring(checked)+L" checked.",y);
-        if(eval_rows.empty()){info(L"Nothing recorded yet",config.snapshot().value("eval_recording",true)?L"Dictate something and come back.":L"Turn on Keep recordings for evaluation above.",y);return;}
+        if(eval_rows.empty()){info(L"Nothing recorded yet",config.snapshot().value("eval_recording",false)?L"Dictate something and come back.":L"Turn on Keep recordings for evaluation above.",y);return;}
         for(size_t i=0;i<eval_rows.size();++i){
             const auto& r=eval_rows[i];const auto& meta=r.info;const auto recognised=wide(meta.value("text",std::string()));
             std::wstring title=date(meta)+L"  ·  "+number(meta.value("duration",meta.value("audio_seconds",0.0)),1)+L" s  ·  "+wide(meta.value("model",std::string()))+(meta.value("live",false)?L"  ·  live":L"")+(meta.value("mode",std::string())=="cleanup"?L"  ·  cleanup":L"");

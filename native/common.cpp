@@ -79,7 +79,7 @@ static Json defaults() { return {
     {"vad_filter",true},{"beam_size",5},{"api_host","127.0.0.1"},{"api_port",7777},
     {"microphone",nullptr},{"sample_rate",16000},{"channels",1},{"input_normalize_peak",0.35},{"input_max_gain",25.0},
     {"history_enabled",false},{"history_keep","7d"},{"performance_tracking",true},
-    {"eval_recording",true},{"eval_keep",50},
+    {"eval_recording",false},{"eval_keep",50},
     {"update_check_enabled",true},{"update_repository","iFrosta/localSTT"},{"update_check_interval_hours",24.0},{"ollama_base_url","http://127.0.0.1:11434"},{"ollama_model",nullptr},
     {"preferred_ollama_cleanup_models",{"qwen3:4b-instruct","qwen3:4b","qwen3:1.7b","qwen2.5:7b-instruct","qwen2.5:3b-instruct"}},
     {"ollama_timeout_seconds",20.0},{"paste_restore_delay_seconds",0.8},{"copy_to_clipboard",false},

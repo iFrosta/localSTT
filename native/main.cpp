@@ -170,7 +170,7 @@ class App {
     // Settings -> Evaluation: the audio recognition was given, with what came out of it and how.
     // After delivery, so it never delays typing; a failure is logged and nothing else happens.
     void keep_for_evaluation(const Session& s,const std::vector<float>& audio,const Result& result,const std::wstring& recognised,bool live,const Json& extra={}){
-        const auto& c=s.config;if(!c.value("eval_recording",true)||audio.size()<8000)return;
+        const auto& c=s.config;if(!c.value("eval_recording",false)||audio.size()<8000)return;
         try{Json info={{"mode",s.mode},{"live",live},{"text",utf8(recognised)},{"language",result.json.value("language",c.value("language","auto"))},{"language_setting",c.value("language","auto")},
                 {"model",result.json.value("model",c.value("model",""))},{"backend",result.json.value("backend","")},{"compute_type",result.json.value("compute_type",c.value("compute_type",""))},
                 {"beam_size",c.value("beam_size",5)},{"vad_filter",c.value("vad_filter",true)},{"duration",double(audio.size())/16000},{"processing_time",result.json.value("processing_time",0.0)},{"app_version",version}};
