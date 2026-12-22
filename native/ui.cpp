@@ -271,12 +271,12 @@ struct Ui::Impl {
         y+=10;button(L"Open folder",eval_folder_id,y,0,180);button(L"Refresh list",refresh_id,y,188,180);y+=48;
         eval_rows=list_evaluations(dir);
         const auto checked=std::count_if(eval_rows.begin(),eval_rows.end(),[](const EvalRecording& r){return r.reference.has_value();});
-        info(L"Your own test set",L"Correct what was misheard and press Save, or press Correct as is when nothing was. Only checked recordings count. Then compare models on them from the LocalSTT folder:\npython3 eval_benchmark.py --model large-v3 --model large-v3-turbo\n"+std::to_wstring(eval_rows.size())+L" recordings, "+std::to_wstring(checked)+L" checked.",y);
+        info(L"Your own test set",L"Correct what was misheard and press Save correction, or press Correct as is when nothing was. Only checked recordings count. Then compare models on them from the LocalSTT folder:\npython3 eval_benchmark.py --model large-v3 --model large-v3-turbo\n"+std::to_wstring(eval_rows.size())+L" recordings, "+std::to_wstring(checked)+L" checked.",y);
         if(eval_rows.empty()){info(L"Nothing recorded yet",config.snapshot().value("eval_recording",true)?L"Dictate something and come back.":L"Turn on Keep recordings for evaluation above.",y);return;}
         for(size_t i=0;i<eval_rows.size();++i){
             const auto& r=eval_rows[i];const auto& meta=r.info;const auto recognised=wide(meta.value("text",std::string()));
             std::wstring title=date(meta)+L"  ·  "+number(meta.value("duration",meta.value("audio_seconds",0.0)),1)+L" s  ·  "+wide(meta.value("model",std::string()))+(meta.value("live",false)?L"  ·  live":L"")+(meta.value("mode",std::string())=="cleanup"?L"  ·  cleanup":L"");
-            std::wstring description=r.reference?(*r.reference==recognised?L"✓  Checked: recognised correctly.":L"✓  Checked. Recognised as:\n"+recognised):L"Not checked yet. The field below holds what was recognised.";
+            std::wstring description=r.reference?(*r.reference==recognised?L"Checked: recognised correctly.":L"Checked and corrected. Recognised as:\n"+recognised):L"Not checked yet. The field below holds what was recognised.";
             const int top=add_card(r.reference?L"✓  "+title:title,description,y,80);button(L"Play",eval_play_id+static_cast<int>(i),top+(y-top-6-32)/2,content_width-14-80,80);
             const std::wstring text=r.reference.value_or(recognised);std::wstring shown;for(wchar_t c:text){if(c==L'\n'&&(shown.empty()||shown.back()!=L'\r'))shown+=L'\r';shown+=c;}
             const int height=std::clamp(measure(shown.empty()?L" ":shown,content_width-18,font)+14,32,160);
