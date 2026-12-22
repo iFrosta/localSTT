@@ -326,6 +326,10 @@ so the result stays as accurate as dictating it all at once. A sentence still go
 after 20 seconds is typed up to a pause at a comma. A pause of a second and a half types
 what has been said even without punctuation. Text already typed is never rewritten.
 While live dictation runs, the GPU decodes about half the time.
+With `large-v3` each decode takes longer: on an RTX 5090 a sentence is typed about 2.3 s
+after it is said instead of 1.4 s with `large-v3-turbo`. `Settings → General → Model for
+live typing` can keep live typing on `large-v3-turbo` while normal dictation uses
+`large-v3`; both models then stay loaded (about 1.6 GB more video memory).
 `localstt-cli.exe --simulate-live FILE` plays a recording through live dictation in
 real time and reports what would be typed and when, for comparing with `--transcribe`.
 

@@ -62,7 +62,7 @@ void live_recognition(LiveIO& io,Service& service,LiveDictation& live,std::strin
         const auto& committed=live.text();size_t begin=committed.size()>2000?committed.size()-2000:0;
         if(begin<committed.size()&&committed[begin]>=0xDC00&&committed[begin]<=0xDFFF)++begin;
         auto context=utf8(std::wstring_view(committed).substr(begin));auto& language=*chosen;
-        auto r=service.transcribe(a.mono,language,LiveDictation::beam,true,false,cancel,context);
+        auto r=service.transcribe(a.mono,language,LiveDictation::beam,true,false,cancel,context,true);
         if((language.empty()||language=="auto")&&!r.hypothesis.text.empty())language=r.json.value("language",language);
         stats->processing+=r.json.value("processing_time",0.0);++stats->decodes;stats->metadata=r.json;return r.hypothesis;
     };
@@ -300,12 +300,12 @@ public:
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}
 int entry(int argc,wchar_t** argv){
     std::map<std::wstring,std::wstring> options;for(int i=1;i<argc;++i){std::wstring key=argv[i];if(!key.starts_with(L"--"))throw std::runtime_error("Unknown argument");options[key]=(i+1<argc&&!std::wstring(argv[i+1]).starts_with(L"--"))?argv[++i]:L"";}
-    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
+    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --live-model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
     if(options.contains(L"--version")){std::cout<<"LocalSTT "<<version<<" (native, CTranslate2 4.8.2; no Python)\n";return 0;}
     fs::path state=options.contains(L"--state-dir")?fs::path(options[L"--state-dir"]):default_state();
     fs::path root=options.contains(L"--root")?fs::path(options[L"--root"]):executable_dir();fs::create_directories(state);set_log_dir(state/L"logs");Config cfg(state,root);
     Json override=Json::object();if(options.contains(L"--port"))override["api_port"]=std::stoi(options[L"--port"]);if(options.contains(L"--language"))override["language"]=utf8(options[L"--language"]);if(options.contains(L"--model-path"))override["native_model_path"]=utf8(options[L"--model-path"]);if(options.contains(L"--beam-size"))override["beam_size"]=std::stoi(options[L"--beam-size"]);
-    if(options.contains(L"--model"))override["model"]=utf8(options[L"--model"]);if(options.contains(L"--compute-type"))override["compute_type"]=utf8(options[L"--compute-type"]);
+    if(options.contains(L"--model"))override["model"]=utf8(options[L"--model"]);if(options.contains(L"--compute-type"))override["compute_type"]=utf8(options[L"--compute-type"]);if(options.contains(L"--live-model"))override["live_model"]=utf8(options[L"--live-model"]);
     // A one-off run (a benchmark, a test) uses its options without saving them into config.json;
     // only the tray application keeps them, as before.
     const bool one_off=std::ranges::any_of(std::array{L"--transcribe",L"--transcribe-list",L"--simulate-live",L"--serve",L"--self-test",L"--type",L"--devices",L"--microphone-test"},[&](const wchar_t* o){return options.contains(o);});

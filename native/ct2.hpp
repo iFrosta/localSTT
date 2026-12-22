@@ -4,7 +4,9 @@
 namespace localstt {
 class Ct2Backend {
 public:
-    explicit Ct2Backend(Config& config);
+    // model: a folder under models\ctranslate2 to load instead of the configured "model"
+    // (live dictation's own model); empty for the configured one.
+    explicit Ct2Backend(Config& config, std::string model = {});
     ~Ct2Backend();
     void load();
     Result transcribe(const std::vector<float>& audio,std::string language,int beam,bool words,std::atomic<bool>* cancel,

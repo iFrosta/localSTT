@@ -14,7 +14,8 @@ class Engine {
 public:
     Engine(Config& config); ~Engine();
     void load();
-    Result transcribe(const std::vector<float>& audio, std::string language="", int beam=0, bool words=false, std::atomic<bool>* cancelled=nullptr, std::string_view context={});
+    // live: decode with live_model when one is configured and loaded.
+    Result transcribe(const std::vector<float>& audio, std::string language="", int beam=0, bool words=false, std::atomic<bool>* cancelled=nullptr, std::string_view context={}, bool live=false);
     std::wstring correct(std::wstring text) const;
     Json health() const;
     Json gpu_info() const;
@@ -25,7 +26,7 @@ class Service {
 public:
     Service(Config& config);
     Engine engine;
-    Result transcribe(const std::vector<float>& audio,std::string language="",int beam=0,bool words=false,bool record=true,std::atomic<bool>* cancelled=nullptr, std::string_view context={});
+    Result transcribe(const std::vector<float>& audio,std::string language="",int beam=0,bool words=false,bool record=true,std::atomic<bool>* cancelled=nullptr, std::string_view context={}, bool live=false);
     void record(const Result& result);
     Json metrics() const;
     std::string cleanup(const std::string& text);

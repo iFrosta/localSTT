@@ -53,13 +53,13 @@ static size_t quiet_cut(const std::vector<float>& audio,size_t seek,size_t from,
     return std::clamp(best,from,to);
 }
 struct Ct2Backend::Impl {
-    Config& cfg;std::unique_ptr<ct::models::Whisper> model;std::unique_ptr<Tokenizer> tokenizer;Vad vad;Json metadata,gpu;std::vector<size_t> initial_prompt,russian_prompt;fs::path vad_path;
-    Impl(Config& c):cfg(c){}
+    Config& cfg;std::string name;std::unique_ptr<ct::models::Whisper> model;std::unique_ptr<Tokenizer> tokenizer;Vad vad;Json metadata,gpu;std::vector<size_t> initial_prompt,russian_prompt;fs::path vad_path;
+    Impl(Config& c,std::string n):cfg(c),name(std::move(n)){}
 };
-Ct2Backend::Ct2Backend(Config& c):p_(std::make_unique<Impl>(c)){}
+Ct2Backend::Ct2Backend(Config& c,std::string model):p_(std::make_unique<Impl>(c,std::move(model))){}
 Ct2Backend::~Ct2Backend()=default;
 void Ct2Backend::load(){
-    auto& p=*p_;auto cfg=p.cfg.snapshot();auto raw=cfg.value("native_ct2_model_path","");fs::path path=raw.empty()?executable_dir()/L"models/ctranslate2"/wide(cfg.value("model","large-v3-turbo")):fs::path(wide(raw));
+    auto& p=*p_;auto cfg=p.cfg.snapshot();auto raw=p.name.empty()?cfg.value("native_ct2_model_path",""):std::string();const auto name=p.name.empty()?cfg.value("model","large-v3-turbo"):p.name;fs::path path=raw.empty()?executable_dir()/L"models/ctranslate2"/wide(name):fs::path(wide(raw));
     if(!fs::exists(path/L"model.bin"))throw std::runtime_error("CTranslate2 model missing: "+utf8(path.wstring())+". Unzip LocalSTT-model-"+utf8(path.filename().wstring())+".zip from the release into the LocalSTT folder, or run native/setup.ps1 in a clone.");
     bool cuda=cfg.value("device","cuda")=="cuda";auto device=cuda?ct::Device::CUDA:ct::Device::CPU;
     if(cuda&&ct::get_device_count(device)<1)throw std::runtime_error("CTranslate2 reports no CUDA devices; CPU fallback disabled");
@@ -71,7 +71,7 @@ void Ct2Backend::load(){
     p.gpu=Json::object();if(cuda){auto driver=LoadLibraryExW(L"nvcuda.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);if(driver){char name[256]{};size_t total=0;int version=0;
         proc<int(__stdcall*)(char*,int,int)>(driver,"cuDeviceGetName")(name,256,0);proc<int(__stdcall*)(size_t*,int)>(driver,"cuDeviceTotalMem_v2")(&total,0);proc<int(__stdcall*)(int*)>(driver,"cuDriverGetVersion")(&version);
         p.gpu={{"name",name},{"vram_bytes",total},{"cuda_devices",ct::get_device_count(device)},{"driver_cuda_version",version}};FreeLibrary(driver);}}
-    p.metadata={{"backend","ctranslate2"},{"backend_version","4.8.2"},{"model",cfg["model"]},{"model_path",utf8(path.wstring())},{"device",cuda?"cuda":"cpu"},{"compute_type",ct::compute_type_to_str(loaded.effective_compute_type())},{"cuda_backend_verified",cuda},{"cuda_devices",p.gpu.value("cuda_devices",0)},{"gpu",p.gpu.value("name","CPU")},{"python_required",false}};
+    p.metadata={{"backend","ctranslate2"},{"backend_version","4.8.2"},{"model",name},{"model_path",utf8(path.wstring())},{"device",cuda?"cuda":"cpu"},{"compute_type",ct::compute_type_to_str(loaded.effective_compute_type())},{"cuda_backend_verified",cuda},{"cuda_devices",p.gpu.value("cuda_devices",0)},{"gpu",p.gpu.value("name","CPU")},{"python_required",false}};
     log("CTranslate2 native model loaded: "+p.metadata.dump());
 }
 // faster-whisper encodes the prompt with a leading space; so does this.

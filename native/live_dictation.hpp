@@ -35,6 +35,9 @@ struct AudioWindow {
 
 // The recorder supplies an immutable snapshot, so audio arriving during ASR
 // remains available for the next window. An empty final snapshot ends the run.
+// recognize is the only part that knows the model: live_recognition (main.cpp) binds it to
+// Whisper, with live_model when set. A streaming model with its own stable output would
+// replace LiveDictation's agreement logic but keep capture, correct and deliver.
 struct LiveIO {
     std::function<AudioWindow(double offset, double maximum_seconds)> capture;
     std::function<Hypothesis(const AudioWindow&)> recognize;

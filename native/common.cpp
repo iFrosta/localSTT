@@ -74,7 +74,7 @@ PruneResult prune_history(const fs::path& p,std::string_view cutoff) {
 void set_log_dir(const fs::path& p) { log_dir=p; fs::create_directories(p); }
 void log(std::string_view text) { std::lock_guard lock(file_mutex); if(!log_dir.empty()) { std::ofstream f(log_dir/L"localstt-native.log",std::ios::binary|std::ios::app); f<<timestamp()<<" "<<text<<'\n'; } }
 static Json defaults() { return {
-    {"model","large-v3-turbo"},{"allowed_models",{"large-v3-turbo","large-v3","medium"}},
+    {"model","large-v3-turbo"},{"live_model",""},{"allowed_models",{"large-v3-turbo","large-v3","medium"}},
     {"language","auto"},{"allowed_languages",{"ru","en","auto"}},{"device","cuda"},{"compute_type","int8_float16"},
     {"vad_filter",true},{"beam_size",5},{"api_host","127.0.0.1"},{"api_port",7777},
     {"microphone",nullptr},{"sample_rate",16000},{"channels",1},{"input_normalize_peak",0.35},{"input_max_gain",25.0},

@@ -28,7 +28,8 @@ Json http_json(const Json& cfg,const char* path,const Json* body=nullptr,int tim
 }
 }
 struct Engine::Impl {
-    std::unique_ptr<Ct2Backend> ct2;
+    // live_ct2: live dictation's own model (live_model), when it differs from the main one.
+    std::unique_ptr<Ct2Backend> ct2,live_ct2;
     Config& config; Json loaded=Json::object(),gpu=Json::object(); Dictionary dictionary;
     mutable std::mutex mutex; HMODULE dll=nullptr,driver=nullptr; whisper_context* ctx=nullptr; std::string prompt,russian_prompt; fs::path vad;
     std::string cuda_backend_name, cuda_selected_log, cuda_failed_log, cuda_weights_log;
@@ -47,6 +48,7 @@ struct Engine::Impl {
         log("dictionary loaded: "+std::to_string(dictionary.term_count())+" terms, "+std::to_string(dictionary.replacement_count())+" replacements");
         // CTranslate2 measures the list in tokens and keeps the top of it; whisper.cpp keeps
         // the end of whatever prompt it is given, so there the first terms fall off.
+        if(live_ct2)live_ct2->set_initial_prompt(dictionary);
         if(ct2){auto fitted=ct2->set_initial_prompt(dictionary);if(fitted<dictionary.term_count())log("only the first "+std::to_string(fitted)+" of "+std::to_string(dictionary.term_count())+" terms fit the "+std::to_string(prompt_term_budget)+" prompt tokens kept for them; the last "+std::to_string(dictionary.term_count()-fitted)+" are ignored. Move the rarely-spoken ones to replacements instead.");}
         else if(auto overflow=dictionary.prompt_overflow())log("the term list is "+std::to_string(overflow)+" characters past what Whisper reads; the first terms are ignored. Move the rarely-spoken ones to replacements instead.");
     }
@@ -58,7 +60,11 @@ void Engine::load() {
     auto& p=*p_; std::lock_guard lock(p.mutex); if(p.ctx||p.ct2) return;
     auto cfg=p.config.snapshot();
     if(cfg.value("native_backend","ctranslate2")=="ctranslate2"){
-        auto backend=std::make_unique<Ct2Backend>(p.config);backend->load();p.loaded=backend->health();p.gpu=backend->gpu_info();p.ct2=std::move(backend);p.refresh_dictionary();return;
+        auto backend=std::make_unique<Ct2Backend>(p.config);backend->load();p.loaded=backend->health();p.gpu=backend->gpu_info();
+        // A faster model for live typing while dictation uses a larger one: both stay loaded.
+        if(auto live=cfg.value("live_model",std::string());!live.empty()&&live!=cfg.value("model",std::string())&&cfg.value("native_ct2_model_path",std::string()).empty()){
+            auto second=std::make_unique<Ct2Backend>(p.config,live);second->load();p.loaded["live_model"]=live;p.live_ct2=std::move(second);}
+        p.ct2=std::move(backend);p.refresh_dictionary();return;
     }
     auto model=cfg.value("native_model_path","");
     std::string compute=cfg.value("compute_type","float16");
@@ -174,10 +180,10 @@ static void untangle(Result& r){
         if(skip)i+=skip;else kept.push_back(words[i++]);}
     words=std::move(kept);
 }
-Result Engine::transcribe(const std::vector<float>& audio,std::string language,int beam,bool words,std::atomic<bool>* cancel,std::string_view context) {
+Result Engine::transcribe(const std::vector<float>& audio,std::string language,int beam,bool words,std::atomic<bool>* cancel,std::string_view context,bool live) {
     auto& p=*p_; std::lock_guard lock(p.mutex);
     p.refresh_dictionary();
-    if(p.ct2){auto r=p.ct2->transcribe(audio,language,beam,words,cancel,context);untangle(r);r.hypothesis.text=p.dictionary.apply(r.hypothesis.text);r.json["text"]=utf8(r.hypothesis.text);return r;}
+    if(p.ct2){auto& backend=live&&p.live_ct2?*p.live_ct2:*p.ct2;auto r=backend.transcribe(audio,language,beam,words,cancel,context);untangle(r);r.hypothesis.text=p.dictionary.apply(r.hypothesis.text);r.json["text"]=utf8(r.hypothesis.text);return r;}
     if(!p.ctx)throw std::runtime_error("Model is not ready");
     const auto start=std::chrono::steady_clock::now(); auto cfg=p.config.snapshot();
     if(language.empty())language=cfg.value("language","auto"); if(language=="detect"||language=="autodetect")language="auto";
@@ -227,8 +233,8 @@ void Result::finalize_text() {
     hypothesis.text = normalize_ellipses(hypothesis.text);
     json["text"] = utf8(hypothesis.text);
 }
-Result Service::transcribe(const std::vector<float>& a,std::string l,int b,bool w,bool rec,std::atomic<bool>* cancel,std::string_view context){
-    auto r=engine.transcribe(a,l,b,w,cancel,context);
+Result Service::transcribe(const std::vector<float>& a,std::string l,int b,bool w,bool rec,std::atomic<bool>* cancel,std::string_view context,bool live){
+    auto r=engine.transcribe(a,l,b,w,cancel,context,live);
     if(rec&&(!cancel||!cancel->load())) {
         r.finalize_text();
         record(r);
@@ -245,7 +251,9 @@ void Service::record(const Result& r) {
 Json Service::cleanup_recommendation() {
     auto cfg=config_.snapshot();auto gpu=engine.gpu_info();double total=gpu.value("vram_bytes",uint64_t(0))/1073741824.0;
     const bool compact=cfg.value("compute_type","int8_float16").find("int8")!=std::string::npos;
-    double whisper=cfg.value("model","large-v3-turbo")=="large-v3"?(compact?3.2:4.5):(compact?1.4:2.5);
+    auto size=[&](const std::string& model){return model=="large-v3"?(compact?3.2:4.5):(compact?1.4:2.5);};
+    const auto model=cfg.value("model",std::string("large-v3-turbo")),live=cfg.value("live_model",std::string());
+    double whisper=size(model)+(!live.empty()&&live!=model?size(live):0);
     double budget=std::max(0.0,total-whisper-0.5);std::string recommended=budget>=3.5?"qwen3:4b":budget>=1.8?"qwen3:1.7b":"qwen3.5:0.8b";
     Json r={{"budget_gb",budget},{"pull",recommended},{"best_installed",nullptr},{"reachable",false},{"installed",Json::array()},{"note","VRAM estimate; Ollama may offload to CPU."}};
     try{auto models=http_json(cfg,"/api/tags",nullptr,5).value("models",Json::array());r["reachable"]=true;

@@ -206,6 +206,7 @@ class Transcript:
     text: str
     seconds: float          # processing time the model reports (or wall time)
     error: str | None = None
+    lag: list[float] = field(default_factory=list)  # live: seconds from saying each typed piece to typing it
 
 
 class Adapter:
@@ -231,10 +232,11 @@ class WhisperAdapter(Adapter):
     prompt, voice activity filter and beam size from config.json, unless overridden.
     Nothing is written to config.json or the history."""
 
-    def __init__(self, model: str | None, beam: int | None, compute: str | None, live: bool, cli: Path | None, state: Path | None = None):
-        self.model, self.beam, self.compute, self.live, self.state = model, beam, compute, live, state
+    def __init__(self, model: str | None, beam: int | None, compute: str | None, live: bool, cli: Path | None, state: Path | None = None,
+                 live_model: str | None = None):
+        self.model, self.beam, self.compute, self.live, self.state, self.live_model = model, beam, compute, live, state, live_model
         self.cli = cli or native_cli()
-        self.name = "whisper " + (model or "(configured)") + (f" beam {beam}" if beam else "") + (" live" if live else "")
+        self.name = "whisper " + (model or "(configured)") + (f" beam {beam}" if beam else "") + (" live" if live else "") + (f" ({live_model})" if live and live_model else "")
 
     def base_args(self) -> list[str]:
         args = [str(self.cli)]
@@ -246,6 +248,8 @@ class WhisperAdapter(Adapter):
             args += ["--beam-size", str(self.beam)]
         if self.compute:
             args += ["--compute-type", self.compute]
+        if self.live and self.live_model:
+            args += ["--live-model", self.live_model]
         return args
 
     def transcribe(self, recordings: list[Recording]) -> list[Transcript]:
@@ -259,10 +263,12 @@ class WhisperAdapter(Adapter):
                     proc = subprocess.run(self.base_args() + ["--simulate-live", windows_path(r.audio), "--language", r.language,
                                                               "--output", windows_path(result)], capture_output=True)
                     if proc.returncode or not result.exists():
-                        out.append(Transcript("", 0, proc.stderr.decode("utf-8", "replace").strip() or "failed"))
+                        out.append(Transcript("", 0, proc.stderr.decode("utf-8", "replace").strip() or f"failed (exit code {proc.returncode:#x})"))
                         continue
                     data = json.loads(result.read_text(encoding="utf-8"))
-                    out.append(Transcript(data.get("text", ""), float(data.get("processing_seconds", 0))))
+                    # Typed pieces end where the speaker finished them (spoken_to); the last one at the end of the audio.
+                    lag = [max(0.0, t["at"] - min(t["spoken_to"], data["audio_seconds"])) for t in data.get("typed", []) if t.get("text", "").strip()]
+                    out.append(Transcript(data.get("text", ""), float(data.get("processing_seconds", 0)), lag=lag))
                 return out
             listing = tmp / "list.json"
             listing.write_text(json.dumps([{"file": windows_path(r.audio), "language": r.language} for r in recordings]), encoding="utf-8")
@@ -338,9 +344,11 @@ def evaluate(adapter: Adapter, recordings: list[Recording], verbose: bool) -> di
             print(f"     ref: {r.reference}\n     hyp: {t.text}")
     audio = sum(r.duration for r in recordings)
     processing = sum(t.seconds for t in transcripts)
+    lags = sorted(x for t in transcripts for x in t.lag)
     return {"model": adapter.name, "recordings": len(recordings), "audio_seconds": audio, "processing_seconds": processing,
             "wall_seconds": wall, "wer": scores.wer.rate(), "cer": scores.cer.rate(), "term_wer": scores.term_wer.rate(),
-            "term_cer": scores.term_cer.rate(), "terms": scores.term_wer.total, "words": scores.wer.total, "rows": rows}
+            "term_cer": scores.term_cer.rate(), "terms": scores.term_wer.total, "words": scores.wer.total, "rows": rows,
+            "lag_median": lags[len(lags) // 2] if lags else None, "lag_p90": lags[int(len(lags) * 0.9)] if lags else None}
 
 
 def audio_seconds(path: Path) -> float:
@@ -361,6 +369,7 @@ def main() -> int:
     parser.add_argument("--beam-size", type=int, help="override beam_size")
     parser.add_argument("--compute-type", help="override compute_type (float16, int8_float16, ...)")
     parser.add_argument("--live", action="store_true", help="run each recording through live dictation in real time")
+    parser.add_argument("--live-model", help="with --live: the model live typing uses (live_model), e.g. large-v3-turbo")
     parser.add_argument("--cli", type=Path, help="localstt-cli.exe to use (default: the built one)")
     parser.add_argument("--state-dir", type=Path, help="LocalSTT settings folder to read (default %%APPDATA%%\\LocalSTT)")
     parser.add_argument("--name", default="command", help="label for --adapter command")
@@ -389,7 +398,7 @@ def main() -> int:
             parser.error("--adapter command needs --command")
         adapters: list[Adapter] = [CommandAdapter(args.name, args.command)]
     else:
-        adapters = [WhisperAdapter(m, args.beam_size, args.compute_type, args.live, args.cli, args.state_dir) for m in (args.model or [None])]
+        adapters = [WhisperAdapter(m, args.beam_size, args.compute_type, args.live, args.cli, args.state_dir, args.live_model) for m in (args.model or [None])]
 
     languages = sorted({r.language for r in recordings})
     print(f"{len(recordings)} recordings, {sum(r.duration for r in recordings):.0f} s of audio ({', '.join(languages)}) from {folder}\n")
@@ -403,6 +412,9 @@ def main() -> int:
         rtf = r["processing_seconds"] / r["audio_seconds"] if r["audio_seconds"] else 0
         print(f"{r['model'][:38]:38} {percent(r['wer'])} {percent(r['cer'])} {percent(r['term_wer']):>9} {percent(r['term_cer']):>9} "
               f"{r['processing_seconds'] / max(1, r['recordings']):6.2f} {rtf:6.3f}")
+    for r in results:
+        if r["lag_median"] is not None:
+            print(f"{r['model']}: typed {r['lag_median']:.1f} s after it was said (median), {r['lag_p90']:.1f} s (90th percentile)")
     print(f"\n{results[0]['words']} words, {results[0]['terms']} of them English terms (Latin script, in non-English recordings). "
           "RTF: processing time / audio length, lower is faster.")
     if args.json:
