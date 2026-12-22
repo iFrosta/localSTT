@@ -174,7 +174,7 @@ class App {
         try{Json info={{"mode",s.mode},{"live",live},{"text",utf8(recognised)},{"language",result.json.value("language",c.value("language","auto"))},{"language_setting",c.value("language","auto")},
                 {"model",result.json.value("model",c.value("model",""))},{"backend",result.json.value("backend","")},{"compute_type",result.json.value("compute_type",c.value("compute_type",""))},
                 {"beam_size",c.value("beam_size",5)},{"vad_filter",c.value("vad_filter",true)},{"duration",double(audio.size())/16000},{"processing_time",result.json.value("processing_time",0.0)},{"app_version",version}};
-            if(result.hypothesis.text!=recognised)info["delivered"]=utf8(result.hypothesis.text);info.update(extra);
+            if(result.hypothesis.text!=recognised)info["delivered"]=utf8(result.hypothesis.text);if(extra.is_object())info.update(extra);
             save_evaluation(evaluation_dir(cfg_.state_dir),audio,std::move(info),c.value("eval_keep",50));
         }catch(const std::exception&e){log(std::string("Evaluation recording not saved: ")+e.what());}
     }
