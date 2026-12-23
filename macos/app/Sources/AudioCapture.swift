@@ -410,7 +410,7 @@ final class CaptureWAVSnapshot {
     let frames: Range<Int64>
     private let input: FileHandle
 
-    fileprivate init(source: URL, frames: Range<Int64>) throws {
+    init(source: URL, frames: Range<Int64>) throws {
         self.frames = frames
         input = try FileHandle(forReadingFrom: source)
     }

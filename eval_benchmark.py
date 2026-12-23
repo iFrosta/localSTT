@@ -14,16 +14,30 @@ those recordings are used here.
     python3 eval_benchmark.py --adapter command --name gigaam \\
         --command "~/venvs/gigaam/bin/python eval_adapters/gigaam.py {list} {output}"
 
+On macOS, supply an evaluation folder and optionally override the local runtime:
+
+    python3 eval_benchmark.py --dir ./eval --model ./ggml-model.bin --beam-size 1
+    python3 eval_benchmark.py --adapter whisper-cli --list inputs.json --output results.json
+    python3 eval_benchmark.py --adapter whisper-cli --audio sample.wav --language en
+
+The macOS adapter calls whisper-cli directly, using a bundled or local binary and a
+local GGML model. Use --cli to override binary discovery. It runs once per file, so
+timing includes model loading. It skips dictionary and VAD. Use --live to replay
+checked WAVs through the Swift sentence detector with Xcode Command Line Tools. Raw --list takes [{"file": "sample.wav", "language": "en"}, ...] and
+--output receives [{"text": "...", "seconds": ...}, ...] in input order, with
+"error" on failure. Relative paths use the working directory. Raw --audio prints
+one JSON result (or writes it to --output). Raw modes default to language detection.
+
 Reported per model: WER and CER of the whole text, the same for English terms (words in
 Latin script, which is where Russian dictation goes wrong most), and speed (processing
 seconds per second of audio). Text is compared case-, punctuation- and ё-insensitively.
 
-Adapters: "whisper" runs localstt-cli.exe (the native app's own recognition, dictionary
-prompt and settings included). "command" runs any program, for models LocalSTT does not
-ship (GigaAM, Parakeet, Nemotron; see eval_adapters/README.md): it gets a JSON list of
-recordings and writes a JSON list of results, and can live in its own Python venv.
+Adapters: "whisper" uses whisper-cli on macOS and localstt-cli.exe on Windows/WSL
+(with dictionary prompt and settings). "command" runs external models (GigaAM,
+Parakeet, Nemotron; see eval_adapters/README.md). It gets a JSON list of recordings
+and writes a JSON list of results, and can live in its own Python venv.
 
-Needs only the Python standard library. Runs on Windows or in WSL; from WSL the Windows
+Needs only the Python standard library. From WSL the Windows
 executables are called through interop.
 """
 from __future__ import annotations
@@ -44,6 +58,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 IN_WSL = os.name != "nt" and "microsoft" in os.uname().release.lower()
+MAC_ENGINE = ROOT / "macos" / "engine" / ".work"
+MAC_MODEL = "ggml-large-v3-turbo-q5_0.bin"
 
 
 # ------------------------------------------------------------------ paths (Windows/WSL)
@@ -210,8 +226,8 @@ class Transcript:
 
 
 class Adapter:
-    """One recognition model. transcribe() gets every recording at once, so a model is
-    loaded once per run, and returns one Transcript per recording, in order."""
+    """One recognition model. transcribe() receives the full batch and returns
+    one Transcript per recording, in order."""
 
     name = "adapter"
 
@@ -278,6 +294,123 @@ class WhisperAdapter(Adapter):
                 raise SystemExit("localstt-cli failed: " + proc.stderr.decode("utf-8", "replace"))
             rows = json.loads(result.read_text(encoding="utf-8"))
             return [Transcript(row.get("text", ""), float(row.get("processing_time", 0)), row.get("error")) for row in rows]
+
+
+def mac_whisper_cli() -> Path:
+    candidates = [
+        base / "LocalSTT.app" / "Contents" / "Helpers" / "whisper-cli"
+        for base in (ROOT / "macos" / "app" / "build", Path("/Applications"))
+    ]
+    candidates.append(MAC_ENGINE / "build" / "bin" / "whisper-cli")
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    if path := shutil.which("whisper-cli"):
+        return Path(path)
+    raise SystemExit("whisper-cli not found; pass --cli with the path to a local or bundled binary.")
+
+
+class MacWhisperAdapter(Adapter):
+    """Run whisper.cpp once per recording, using only the supplied local files."""
+
+    def __init__(self, model: str | None, beam: int | None, cli: Path | None, live: bool = False,
+                 live_model: str | None = None):
+        self.live = live
+        self.cli = (cli or mac_whisper_cli()).expanduser().resolve()
+        if not self.cli.is_file() or not os.access(self.cli, os.X_OK):
+            raise SystemExit(f"whisper-cli is not an executable file: {self.cli}")
+        if model is not None:
+            self.model = Path(model).expanduser().resolve()
+        else:
+            local = MAC_ENGINE / "models" / MAC_MODEL
+            bundled = self.cli.parent.parent / "Resources" / "Models" / MAC_MODEL
+            self.model = bundled if bundled.is_file() else local
+        if not self.model.is_file() or not os.access(self.model, os.R_OK):
+            raise SystemExit(f"Whisper model is not readable: {self.model}. Pass --model with a local GGML model file.")
+        self.live_model = Path(live_model).expanduser().resolve() if live_model else self.model
+        if live and not self.live_model.is_file():
+            raise SystemExit(f"Live model is not readable: {self.live_model}")
+        self.beam = beam
+        self.name = f"whisper-cli {self.model.name}" + (f" beam {beam}" if beam is not None else "")
+        if live:
+            self.name += f" live ({self.live_model.name})"
+
+    def transcribe(self, recordings: list[Recording]) -> list[Transcript]:
+        if not self.live:
+            return self._batch(recordings)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            runner = folder / "simulate"
+            source = ROOT / "macos" / "app" / "Sources"
+            subprocess.run(["xcrun", "swiftc", "-DLOCALSTT_SIMULATION", source / "AudioCapture.swift",
+                            source / "LiveCapture.swift", source / "LanguagePolicy.swift",
+                            ROOT / "macos" / "verification" / "SimulateLive.swift", "-o", runner], check=True)
+            out = []
+            for recording, final in zip(recordings, self._batch(recordings)):
+                if final.error:
+                    out.append(final)
+                    continue
+                audio = folder / "speech.wav"
+                # Normalize WAV header and input format for the app's snapshot reader.
+                import wave
+                if recording.audio.suffix.lower() != ".wav":
+                    raise SystemExit("--live requires mono PCM16 WAV files at 16 kHz.")
+                with wave.open(str(recording.audio), "rb") as src:
+                    if (src.getnchannels(), src.getsampwidth(), src.getframerate()) != (1, 2, 16000):
+                        raise SystemExit("--live requires mono PCM16 WAV files at 16 kHz.")
+                    with wave.open(str(audio), "wb") as dst:
+                        dst.setparams(src.getparams())
+                        dst.writeframes(src.readframes(src.getnframes()))
+                full = folder / "final.txt"
+                full.write_text(final.text, encoding="utf-8")
+                result = subprocess.run([runner, self.cli, self.live_model, recording.language,
+                                         str(self.beam or 5), audio, full, str(final.seconds)],
+                                        check=True, capture_output=True)
+                data = json.loads(result.stdout)
+                out.append(Transcript(data["text"], final.seconds, lag=data["lag"]))
+            return out
+
+    def _batch(self, recordings: list[Recording]) -> list[Transcript]:
+        args = [str(self.cli), "-m", str(self.model), "-otxt"]
+        if self.beam is not None:
+            args += ["-bs", str(self.beam)]
+        out = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, recording in enumerate(recordings):
+                prefix = Path(tmp) / str(index)
+                command = args + ["-f", str(recording.audio.expanduser().absolute()),
+                                  "-l", recording.language, "-of", str(prefix)]
+                began = time.perf_counter()
+                try:
+                    proc = subprocess.run(command, cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True)
+                    seconds = time.perf_counter() - began
+                    if proc.returncode:
+                        detail = proc.stderr.decode("utf-8", "replace").strip()
+                        error = f"whisper-cli exited with code {proc.returncode}"
+                        out.append(Transcript("", seconds, f"{error}: {detail[-2000:]}" if detail else error))
+                        continue
+                    transcript = prefix.with_suffix(".txt").read_text(encoding="utf-8").strip()
+                    out.append(Transcript(transcript, seconds))
+                except (OSError, UnicodeError) as exc:
+                    out.append(Transcript("", time.perf_counter() - began, f"whisper-cli: {exc}"))
+        return out
+
+
+def raw_recordings(listing: Path, language: str | None) -> list[Recording]:
+    rows = json.loads(listing.read_text(encoding="utf-8-sig"))
+    if not isinstance(rows, list):
+        raise ValueError("expected a JSON list of recordings")
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("file"), str) or not row["file"]:
+            raise ValueError("each recording needs a nonempty file path")
+        # Match CommandAdapter, which writes paths relative to its working directory.
+        audio = Path(row["file"])
+        lang = language or row.get("language") or "auto"
+        if not isinstance(lang, str):
+            raise ValueError("recording language must be a string")
+        out.append(Recording(str(row.get("id", audio.stem)), audio, "", lang))
+    return out
 
 
 class CommandAdapter(Adapter):
@@ -363,14 +496,14 @@ def audio_seconds(path: Path) -> float:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
-    parser.add_argument("--dir", type=Path, help="folder of recordings (default %%APPDATA%%\\LocalSTT\\eval)")
-    parser.add_argument("--adapter", choices=["whisper", "command"], default="whisper")
-    parser.add_argument("--model", action="append", help="Whisper model folder name (large-v3, large-v3-turbo, medium); repeat to compare")
+    parser.add_argument("--dir", type=Path, help="folder of recordings (required on macOS; Windows default %%APPDATA%%\\LocalSTT\\eval)")
+    parser.add_argument("--adapter", choices=["whisper", "whisper-cli", "command"], default="whisper")
+    parser.add_argument("--model", action="append", help="local GGML model path for whisper-cli, or Windows Whisper model name; repeat to compare")
     parser.add_argument("--beam-size", type=int, help="override beam_size")
     parser.add_argument("--compute-type", help="override compute_type (float16, int8_float16, ...)")
     parser.add_argument("--live", action="store_true", help="run each recording through live dictation in real time")
     parser.add_argument("--live-model", help="with --live: the model live typing uses (live_model), e.g. large-v3-turbo")
-    parser.add_argument("--cli", type=Path, help="localstt-cli.exe to use (default: the built one)")
+    parser.add_argument("--cli", type=Path, help="path to whisper-cli or localstt-cli.exe")
     parser.add_argument("--state-dir", type=Path, help="LocalSTT settings folder to read (default %%APPDATA%%\\LocalSTT)")
     parser.add_argument("--name", default="command", help="label for --adapter command")
     parser.add_argument("--command", help="program for --adapter command, with {list} and {output}, or {wav}")
@@ -378,9 +511,50 @@ def main() -> int:
     parser.add_argument("--only", choices=["ru", "en"], help="use only recordings in this language")
     parser.add_argument("--include-live", action="store_true", help="also use recordings made in live mode")
     parser.add_argument("--json", type=Path, help="write the full results, texts included, to this file")
+    raw_input = parser.add_mutually_exclusive_group()
+    raw_input.add_argument("--list", type=Path, help="transcribe a command-adapter JSON list with whisper-cli")
+    raw_input.add_argument("--audio", type=Path, help="transcribe one audio file with whisper-cli")
+    parser.add_argument("--output", type=Path, help="write raw JSON results from --list or --audio")
     parser.add_argument("-v", "--verbose", action="store_true", help="print each recording with its reference and result")
     args = parser.parse_args()
 
+    use_mac_cli = args.adapter == "whisper-cli" or (args.adapter == "whisper" and sys.platform == "darwin")
+    if use_mac_cli:
+        if args.live_model and not args.live:
+            parser.error("--live-model requires --live")
+        if args.live and (args.list or args.audio):
+            parser.error("--live requires an evaluation folder")
+        if args.compute_type is not None or args.state_dir is not None:
+            parser.error("whisper-cli does not support --compute-type or --state-dir")
+        if args.beam_size is not None and args.beam_size < 1:
+            parser.error("--beam-size must be a positive integer")
+    if args.list is not None or args.audio is not None:
+        if not use_mac_cli:
+            parser.error("--list and --audio require the whisper-cli adapter")
+        if args.dir is not None or args.json is not None or args.only is not None or args.include_live or args.verbose:
+            parser.error("--list and --audio cannot be combined with evaluation options (--dir, --json, --only, --include-live, --verbose)")
+        if args.list is not None and args.output is None:
+            parser.error("--list requires --output")
+        if args.model and len(args.model) > 1:
+            parser.error("--list and --audio accept only one --model")
+        try:
+            recordings = (raw_recordings(args.list, args.language) if args.list is not None
+                          else [Recording(args.audio.stem, args.audio, "", args.language or "auto")])
+        except (OSError, ValueError) as exc:
+            parser.error(f"Cannot read --list: {exc}")
+        adapter = MacWhisperAdapter((args.model or [None])[0], args.beam_size, args.cli)
+        rows = [{"text": t.text, "seconds": t.seconds, **({"error": t.error} if t.error else {})}
+                for t in adapter.transcribe(recordings)]
+        result = json.dumps(rows if args.list is not None else rows[0], ensure_ascii=False, indent=1) + "\n"
+        if args.output is not None:
+            args.output.write_text(result, encoding="utf-8")
+        else:
+            print(result, end="")
+        return int(args.audio is not None and "error" in rows[0])
+    if args.output is not None:
+        parser.error("--output requires --list or --audio; use --json for benchmark results")
+    if args.dir is None and (use_mac_cli or sys.platform == "darwin"):
+        parser.error("pass --dir with a local evaluation folder")
     folder = args.dir or appdata() / "LocalSTT" / "eval"
     recordings = load_recordings(folder, args.language)
     if not args.include_live:
@@ -388,7 +562,10 @@ def main() -> int:
     if args.only:
         recordings = [r for r in recordings if r.language == args.only]
     if not recordings:
-        print(f"No checked recordings in {folder}. Open Settings -> Evaluation and correct or confirm a few first.")
+        if args.dir is not None:
+            print(f"No checked recordings in {folder}. Supply matching audio and .ref.txt files.")
+        else:
+            print(f"No checked recordings in {folder}. Open Settings -> Evaluation and correct or confirm a few first.")
         return 1
     for r in recordings:
         r.duration = audio_seconds(r.audio) or r.duration
@@ -397,6 +574,8 @@ def main() -> int:
         if not args.command:
             parser.error("--adapter command needs --command")
         adapters: list[Adapter] = [CommandAdapter(args.name, args.command)]
+    elif use_mac_cli:
+        adapters = [MacWhisperAdapter(m, args.beam_size, args.cli, args.live, args.live_model) for m in (args.model or [None])]
     else:
         adapters = [WhisperAdapter(m, args.beam_size, args.compute_type, args.live, args.cli, args.state_dir, args.live_model) for m in (args.model or [None])]
 

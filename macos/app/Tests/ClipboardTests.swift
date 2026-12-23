@@ -4,6 +4,15 @@ import AppKit
 struct ClipboardTests {
     @MainActor
     static func main() async {
+        let sample = "Hello, привет 👨‍👩‍👧‍👦 e\u{301} — this is a long sentence."
+        for interval in [0.0, 0.001, 0.005, 0.1] {
+            let chunks = Target.bursts(sample, interval: interval)
+            precondition(chunks.joined() == sample)
+            precondition(chunks.allSatisfy { $0.utf16.count <= 16 })
+            precondition(interval >= 0.01 ? chunks.count == sample.count : chunks.count < sample.count)
+        }
+        precondition(Target.copyStatus(trusted: false) == Target.denied)
+        precondition(Target.copyStatus(trusted: true) == Target.changed)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let original = NSPasteboardItem()

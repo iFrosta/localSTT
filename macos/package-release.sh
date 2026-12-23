@@ -1,12 +1,12 @@
 #!/bin/bash
-# Builds dist/LocalSTT-v1.0.0-macos-arm64.dmg and its SHA-256 sidecar.
+# Builds dist/LocalSTT-v1.1.0-macos-arm64.dmg and its SHA-256 sidecar.
 set -euo pipefail
 export LC_ALL=C
 umask 022
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 release="$root/macos/release"
 work="$root/macos/engine/.work"
-tag=macos-v1.0.0
+tag=macos-v1.1.0
 version=${tag#macos-v}
 name="LocalSTT-v$version-macos-arm64.dmg"
 out=${LOCALSTT_RELEASE_DIR:-"$root/dist"}
@@ -77,6 +77,15 @@ sed 's/Copyright (c) 2023-2024 The ggml authors/Copyright (c) 2023 Jeffrey Quesn
 for notice in "$resources"/Licenses/*.txt; do [[ -s "$notice" ]] || fail "Empty license: $notice"; done
 
 verify_binary() {
+    python3 - "$1" <<'PY'
+import sys
+from pathlib import Path
+binary = Path(sys.argv[1])
+contents = binary.read_bytes()
+for prefix in (str(Path.home()) + "/", "/Users/", "/var/folders/"):
+    if any(prefix.encode(fmt) in contents for fmt in ("utf-8", "utf-16-le")):
+        sys.exit(f"Local build path in {binary.name}. Check compiler prefix mapping.")
+PY
     [[ $(xcrun lipo -archs "$1") == arm64 ]] || fail "Expected thin arm64 binary: $1"
     [[ $(otool -l "$1" | awk '$1 == "minos" {print $2}') == 14.0 ]] || fail "Expected macOS 14.0 deployment target: $1"
     otool -L "$1" | awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// {print; exit 1}' || fail "Non-system dependency in $1"

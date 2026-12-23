@@ -100,6 +100,118 @@ func testKeys() {
     print("PASS: HID decoding, tap/hold, repeat, busy and delayed permission for both keys.")
 }
 
+func testWhisperText() throws {
+    let vocabulary = Vocabulary(terms: ["Claude", "Claude Code", "git", "GitHub", "block", "block-engine",
+                                        "CLAUDE", "Windows", "Windows Terminal", "  "],
+                                replacements: ["post gres": "PostgreSQL"])
+    let russian = "Говорим о Claude Code, git, GitHub, block, block-engine, Windows Terminal."
+    check(vocabulary.initialPrompt(language: "ru") == russian, "Russian prompt and whole-term deduplication")
+    check(vocabulary.terms.count == 10, "Prompt deduplication changed the dictionary")
+    check(Whisper.promptArguments(vocabulary: vocabulary, language: "ru") == ["--prompt", russian, "--carry-initial-prompt"],
+          "CLI prompt and context carry flags")
+    check(vocabulary.initialPrompt(language: "en", characterBudget: 21) == "We talk about Claude.", "Prompt budget retains priority")
+    check(vocabulary.initialPrompt(characterBudget: 5).isEmpty, "A lead-in alone is not a prompt")
+    check(Vocabulary(terms: ["Kimi", "KIMI", "kim"], replacements: [:]).initialPrompt() == "We talk about Kimi, kim.",
+          "Case-insensitive duplicates and substring boundaries")
+
+    check(Whisper.languageArgument(" RU ") == "ru", "Explicit language normalization")
+    for alias in ["", "auto", "detect", "autodetect"] {
+        check(Whisper.languageArgument(alias) == "auto", "Automatic language alias " + alias)
+    }
+
+    let loop = "Смержи мейн" + String(repeating: "-эн", count: 200)
+    check(Whisper.collapseRepeats(loop) == "Смержи мейн-эн", "Runaway syllable loop")
+    check(Whisper.collapseRepeats("Linux, Linux, Linux, Linux, Linux, Linux, Linux") == "Linux, Linux", "Repeated phrase")
+    for text in ["нет, нет, нет", "ха-ха-ха", "1000000 и 0000000", "Ну.......", "aaaa bbbb"] {
+        check(Whisper.collapseRepeats(text) == text, "Intentional repetition or non-speech characters changed")
+    }
+
+    for (input, expected) in [
+        ("договоритесь о шине общения и... да.", "договоритесь о шине общения и да."),
+        ("… Да…нет ... Может быть……", "Да нет. Может быть."),
+        ("Что?... Да…! Ну..., ладно...\nПока…", "Что? Да! Ну, ладно.\nПока."),
+        ("v1.2.3, 127.0.0.1, 1.5, ../file.txt.", "v1.2.3, 127.0.0.1, 1.5, ../file.txt."),
+        ("Well . . . I think…", "Well I think."),
+        ("...…", "")
+    ] {
+        check(Whisper.normalizeEllipses(input) == expected, "Ellipsis normalization for " + input)
+    }
+    let finished = try Whisper.finalizeTranscript("post gres…", vocabulary: vocabulary)
+    check(finished == "PostgreSQL.", "Dictionary correction and final punctuation")
+    check((try? Whisper.finalizeTranscript("…")) == nil, "Pause-only output is empty")
+    print("PASS: Whisper prompts, language selection, repetitions and ellipses.")
+}
+
+func testWhisperJob(cli: URL, model: URL, wav: URL) throws {
+    let suite = "LocalSTT.WhisperTests." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(["auto", "ru"], forKey: "allowed_languages")
+    defaults.set(false, forKey: "vad_filter")
+    check(Whisper.allowedLanguages(in: defaults) == ["auto", "ru"], "Array language preference")
+    defaults.set("auto, RU, en, ru", forKey: "allowed_languages")
+    check(Whisper.allowedLanguages(in: defaults).count == 4, "Comma-separated language preference")
+
+    let root = wav.deletingLastPathComponent()
+    let modeFile = root.appendingPathComponent("retry-mode")
+    let marker = root.appendingPathComponent("retry-started")
+    let script = """
+    #!/bin/sh
+    set -eu
+    test "$5" = "-l" && test "$6" = "auto" && test "${14}" = "--suppress-nst" || exit 4
+    test "${LOCALSTT_ALLOWED_LANGUAGES:-}" = "ru,en" || exit 5
+    prefix="$9"
+    folder=$(dirname "$4")
+    mode=$(cat "$folder/retry-mode")
+    while test "$#" -gt 0; do
+        if test "$1" = "--temperature"; then
+            test "$2" = "0.4"
+            : > "$folder/retry-started"
+            case "$mode" in
+                sleep) exec /bin/sleep 30 ;;
+                fail) exit 3 ;;
+                repeat) break ;;
+                *) printf ' retry… Done… ' > "$prefix.txt"; exit 0 ;;
+            esac
+        fi
+        shift
+    done
+    if test "$mode" = "clean"; then
+        printf ' ordinary speech… ' > "$prefix.txt"
+    else
+        printf 'start-эн-эн-эн-эн-эн-эн…' > "$prefix.txt"
+    fi
+    """
+    try script.write(to: cli, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+
+    let cases: [(String, String?)] = [
+        ("clean", "ordinary speech."), ("recover", "retry. Done."), ("fail", "start-эн."),
+        ("repeat", "start-эн."), ("sleep", nil)
+    ]
+    for (mode, expected) in cases {
+        try mode.write(to: modeFile, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(at: marker)
+        var responses: [Result<String, Error>] = []
+        let job = try Whisper.runJob(cli: cli.path, model: model.path, wav: wav, defaults: defaults) { responses.append($0) }
+        if mode == "sleep" {
+            awaitCallback { FileManager.default.fileExists(atPath: marker.path) }
+            job.cancel()
+        }
+        awaitCallback { !responses.isEmpty }
+        check(FileManager.default.fileExists(atPath: marker.path) == (mode != "clean"), "Retry trigger for " + mode)
+        check(responses.count == 1, "Recognition job completed more than once")
+        if let expected {
+            check((try? responses[0].get()) == expected, "Recognition result for retry mode " + mode)
+        } else {
+            guard case .failure(let error) = responses[0], error is CancellationError else {
+                fatalError("Retry cancellation should complete with CancellationError")
+            }
+        }
+    }
+    print("PASS: warmer retry, fallback and active retry cancellation.")
+}
+
 func runTests() throws {
     let session = Session()
     let pending = session.begin()!
@@ -139,6 +251,7 @@ func runTests() throws {
     set -eu
     test "$1" = -m && test -f "$2" && test "$3" = -f && test -s "$4" || exit 4
     test "$5" = -l && test "$6" = ru && test "$7" = -otxt && test "$8" = -of || exit 5
+    test -z "${LOCALSTT_ALLOWED_LANGUAGES:-}" || exit 8
     test "$(head -c4 "$4")" = RIFF || exit 6
     test "${10}" = -bs && test "${11}" = 3 && test "${12}" = -t && test "${13}" = 2 || exit 7
     printf ' hello мир ' > "$9.txt"
@@ -181,6 +294,7 @@ func runTests() throws {
     session.cancel()
     awaitCallback { callbacks == 2 }
     check(!sleeper.isRunning, "CLI still running after cancellation")
+    try testWhisperJob(cli: cli, model: model, wav: wav)
 }
 
 // Optional integration with a real installation. Keep transcript files in the test fixture.
@@ -199,6 +313,7 @@ func runExternalCLI(cli: String, model: String, source: String) throws {
 
 try testRuntimePaths(in: URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true))
 testKeys()
+try testWhisperText()
 try runTests()
 if CommandLine.arguments.count == 5 {
     try runExternalCLI(cli: CommandLine.arguments[2], model: CommandLine.arguments[3], source: CommandLine.arguments[4])
