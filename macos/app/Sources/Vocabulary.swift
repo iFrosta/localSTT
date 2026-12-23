@@ -13,6 +13,29 @@ struct Vocabulary: Decodable {
         return try JSONDecoder().decode(Self.self, from: Data(contentsOf: path))
     }
 
+    func initialPrompt(language: String = "auto", characterBudget: Int = 600) -> String {
+        let lead = language == "ru" || language == "russian" ? "Говорим о " : "We talk about "
+        var selected: [(term: String, pattern: NSRegularExpression)] = []
+        for raw in terms {
+            let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { continue }
+            let escaped = NSRegularExpression.escapedPattern(for: term)
+            let boundary = "[\\p{L}\\p{M}\\p{N}_-]"
+            guard let pattern = try? NSRegularExpression(pattern: "(?<!" + boundary + ")" + escaped + "(?!" + boundary + ")",
+                                                         options: .caseInsensitive) else { continue }
+            func contains(_ regex: NSRegularExpression, in text: String) -> Bool {
+                regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+            }
+            if selected.contains(where: { contains(pattern, in: $0.term) }) { continue }
+            var candidate = selected.filter { !contains($0.pattern, in: term) }
+            candidate.append((term, pattern))
+            let body = candidate.map(\.term).joined(separator: ", ")
+            guard lead.unicodeScalars.count + body.unicodeScalars.count + 1 <= characterBudget else { break }
+            selected = candidate
+        }
+        return selected.isEmpty ? "" : lead + selected.map(\.term).joined(separator: ", ") + "."
+    }
+
     func correct(_ text: String) -> String {
         let rules = replacements.filter { !$0.key.isEmpty }.sorted { $0.key.count > $1.key.count }
         guard !rules.isEmpty else { return text }

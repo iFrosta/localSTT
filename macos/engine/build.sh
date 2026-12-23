@@ -59,9 +59,13 @@ if [[ ! -d "$port_source" ]]; then
     mv "$lock_dir/port" "$port_source"
 fi
 
+# Keep __FILE__ in engine diagnostics useful without embedding a developer's home path.
+prefix_map="-ffile-prefix-map=\"$work_dir\"=localstt-engine"
 "$cmake_bin" --fresh -S "$port_source" -B "$build_dir" -G 'Unix Makefiles' \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
+    -DCMAKE_C_FLAGS="$prefix_map" -DCMAKE_CXX_FLAGS="$prefix_map" \
+    -DCMAKE_OBJC_FLAGS="$prefix_map" -DCMAKE_OBJCXX_FLAGS="$prefix_map" \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
     -DCMAKE_OSX_SYSROOT="$sdk_path" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \

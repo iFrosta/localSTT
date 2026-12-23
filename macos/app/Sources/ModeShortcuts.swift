@@ -90,8 +90,7 @@ final class ModeShortcuts {
     private var quartzCodes = Set<UInt32>()
     private var quartzModifiers: UInt32 = 0
     private var held = Set<ModeShortcut>()
-    private var recordingChord: ModeShortcut?
-    private var began = 0.0
+    private var startingPress: (mode: ShortcutMode, time: Double)?
 
     var settingsWindowIsKey = false
     private var capture: ((ModeShortcut) -> Void)?
@@ -176,9 +175,10 @@ final class ModeShortcuts {
 
     @discardableResult
     func phaseChanged() -> String? {
-        if phase() == .idle { recordingChord = nil }
+        let current = phase()
+        if current != .preparing && current != .recording { startingPress = nil }
         guard installed, tap == nil, let cancel = settings[.cancel], !cancel.microphone else { return nil }
-        if phase() == .idle {
+        if current == .idle {
             carbon[cancel] = nil
             held.remove(cancel)
         } else if carbon[cancel] == nil {
@@ -189,7 +189,7 @@ final class ModeShortcuts {
     }
 
     private func clearInput() {
-        recordingChord = nil
+        startingPress = nil
         held.removeAll()
         micKeys.removeAll()
         quartzCodes.removeAll()
@@ -210,7 +210,7 @@ final class ModeShortcuts {
 
     private func quartzEvent(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            let interrupted = recordingChord != nil
+            let interrupted = startingPress != nil
             clearInput()
             if interrupted && (phase() == .preparing || phase() == .recording) { receive(.cancel) }
             return
@@ -244,45 +244,52 @@ final class ModeShortcuts {
         update(next, time: time)
     }
 
-    // Consume a snapshot, so releasing an extension never retriggers its shorter prefix.
+    // A press starts when the first mode chord matches and ends when the last one releases.
     func update(_ next: Set<ModeShortcut>, time: Double) {
         let previous = held
         held = next
         guard previous != next, capture == nil else { return }
-        let added = next.subtracting(previous)
+        let current = phase()
         if let cancel = settings[.cancel], next.contains(cancel) {
-            recordingChord = nil
-            if added.contains(cancel), phase() != .idle { receive(.cancel) }
+            startingPress = nil
+            if !previous.contains(cancel), current != .idle { receive(.cancel) }
             return
         }
-        let mode = ShortcutMode.allCases.filter { mode in
-            mode != .cancel && settings[mode].map(added.contains) == true
-        }.max { (settings[$0]?.size ?? 0) < (settings[$1]?.size ?? 0) }
 
-        if let mode, let chord = settings[mode] {
-            if let active = recordingChord, chord.contains(active) {
-                if time - began <= settings.hotkeyGrace && (phase() == .preparing || phase() == .recording) {
-                    recordingChord = chord
-                    receive(.selectMode(mode))
-                }
-                return
+        let wasHeld = ShortcutMode.allCases.contains {
+            $0 != .cancel && settings[$0].map(previous.contains) == true
+        }
+        let mode = ShortcutMode.allCases.filter {
+            $0 != .cancel && settings[$0].map(next.contains) == true
+        }.max { (settings[$0]?.size ?? 0) < (settings[$1]?.size ?? 0) }
+        let recording = current == .preparing || current == .recording
+
+        guard let mode else {
+            if let press = startingPress {
+                startingPress = nil
+                if recording && time >= press.time + settings.tapThreshold { receive(.end) }
             }
-            switch phase() {
+            return
+        }
+
+        if !wasHeld {
+            switch current {
             case .idle:
                 guard !settingsWindowIsKey else { return }
-                began = time
-                recordingChord = chord
+                startingPress = (mode, time)
                 receive(.start(mode))
+                if phase() == .idle { startingPress = nil }
             case .preparing, .recording:
-                recordingChord = nil
+                startingPress = nil
                 receive(.end)
             case .recognizing, .delivering: break
             }
-        } else if let active = recordingChord, !next.contains(active) {
-            recordingChord = nil
-            if time - began >= settings.tapThreshold && (phase() == .preparing || phase() == .recording) {
-                receive(.end)
-            }
+        } else if recording, let press = startingPress, press.mode == .dictation, mode == .cleanup,
+                  let dictation = settings[.dictation], previous.contains(dictation), next.contains(dictation),
+                  let cleanup = settings[.cleanup], cleanup.contains(dictation), !previous.contains(cleanup),
+                  settings.hotkeyGrace > 0, time >= press.time, time <= press.time + settings.hotkeyGrace {
+            startingPress = (.cleanup, press.time)
+            receive(.selectMode(.cleanup))
         }
     }
 }

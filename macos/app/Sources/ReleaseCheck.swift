@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 final class ReleaseCheck {
-    static let downloadPage = URL(string: "https://github.com/918Ross/localSTT/releases/latest")!
+    static let downloadPage = URL(string: "https://github.com/918Ross/localSTT-macOS/releases/latest")!
     private let defaults: UserDefaults
     private var running = false
     init(_ defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -12,7 +12,7 @@ final class ReleaseCheck {
         guard force || Date().timeIntervalSince1970 - defaults.double(forKey: "lastReleaseCheck") >= 86400 else { return }
         running = true
         defer { running = false }
-        let url = URL(string: "https://api.github.com/repos/918Ross/localSTT/releases/latest")!
+        let url = URL(string: "https://api.github.com/repos/918Ross/localSTT-macOS/releases/latest")!
         do {
             var request = URLRequest(url: url, timeoutInterval: 8)
             request.setValue("LocalSTT-macOS", forHTTPHeaderField: "User-Agent")

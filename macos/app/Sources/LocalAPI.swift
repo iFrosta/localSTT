@@ -528,6 +528,7 @@ private struct APIEngine {
     let beam: Int
     let threads: Int
     let runtime: [String]
+    let allowedLanguages: [String]
 
     init(_ defaults: UserDefaults) throws {
         let paths = RuntimePaths()
@@ -537,6 +538,7 @@ private struct APIEngine {
         beam = min(32, max(1, defaults.object(forKey: "beamSize") as? Int ?? 5))
         threads = min(64, max(1, defaults.object(forKey: "threads") as? Int ?? 4))
         try Whisper.validate(cli: cli, model: model)
+        allowedLanguages = Whisper.allowedLanguages(in: defaults)
         runtime = try Whisper.runtimeArguments(model: model, defaults: defaults)
     }
 
@@ -613,6 +615,7 @@ private struct APIEngine {
         let prefix = wav.deletingLastPathComponent().appendingPathComponent("transcript")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
+        process.environment = LanguagePolicy.environment(allowedLanguages)
         process.arguments = ["-m", model, "-f", wav.path, "-l", language, "-oj", "-of", prefix.path,
                              "-bs", String(beam), "-t", String(threads)] + runtime
         process.standardInput = FileHandle.nullDevice
