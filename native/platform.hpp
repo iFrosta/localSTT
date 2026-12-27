@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "conversation.hpp"
 #include <memory>
 
 namespace localstt {
@@ -34,6 +35,34 @@ public:
     // IDs are Windows waveIn device IDs, not sounddevice/PortAudio IDs.
     // Configure native_microphone; null selects the Windows default input.
     static Json devices();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// A conversation: what the default output device plays (WASAPI loopback) and the
+// microphone dictation uses, mixed into one 16 kHz mono track streamed to a WAV file.
+// Either source may be missing or come and go (a headset unplugged, the default output
+// changed): its part of the mix is silence until it is back. No driver or virtual device.
+class ConversationRecorder {
+public:
+    ConversationRecorder();
+    ~ConversationRecorder();
+    ConversationRecorder(const ConversationRecorder&) = delete;
+    ConversationRecorder& operator=(const ConversationRecorder&) = delete;
+    // Throws when neither source opens. warning() then says which one is missing, if any.
+    void start(const Json& config, const fs::path& wav);
+    // Finishes the file. Safe to call twice.
+    void stop();
+    bool running() const;
+    // Wall-clock seconds since start, frozen at stop.
+    double seconds() const;
+    // Set when the recording stopped by itself (the disk filled up); the file keeps what
+    // was written until then.
+    std::string error() const;
+    std::string warning() const;
+    // Per source: device, format, packets, seconds captured, silence filled, peak level.
+    Json stats() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

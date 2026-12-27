@@ -118,6 +118,7 @@ Bindings Bindings::from_config(const Json& config) {
     for (const char* mode : {"dictation", "cleanup", "command"})
         result.modes.emplace_back(mode, parse_chord(config.value(std::string("hotkey_") + mode, std::string())));
     if (config.value("cancel_on_escape", true)) result.cancel = parse_chord(config.value("hotkey_cancel", std::string()));
+    result.conversation = parse_chord(config.value("hotkey_conversation", std::string()));
     return result;
 }
 
@@ -171,7 +172,7 @@ bool Bindings::continues_with_win(const KeyChord& held) const {
 std::optional<std::string> hotkey_conflict(const Json& values) {
     const std::pair<const char*, const char*> titles[] = {
         {"hotkey_dictation", "Dictation"}, {"hotkey_cleanup", "Dictation with cleanup"},
-        {"hotkey_command", "Voice command"}, {"hotkey_cancel", "Cancel"}};
+        {"hotkey_command", "Voice command"}, {"hotkey_cancel", "Cancel"}, {"hotkey_conversation", "Conversation recording"}};
     std::map<KeyChord, std::string> seen;
     for (const auto& [key, title] : titles) {
         if (std::string_view(key) == "hotkey_cancel" && !values.value("cancel_on_escape", true)) continue;
@@ -180,6 +181,19 @@ std::optional<std::string> hotkey_conflict(const Json& values) {
         if (const auto other = seen.find(chord); other != seen.end())
             return other->second + " and " + title + " would share " + chord_label(chord);
         seen.emplace(chord, title);
+    }
+    // The modes share keys on purpose (cleanup is dictation plus Shift); the conversation
+    // toggle must not, or pressing one chord would also fire the other.
+    const auto conversation = parse_chord(values.value("hotkey_conversation", std::string()));
+    if (!conversation.empty()) {
+        for (const auto& [key, title] : titles) {
+            if (std::string_view(key) == "hotkey_cancel" || std::string_view(key) == "hotkey_conversation") continue;
+            const auto chord = parse_chord(values.value(key, std::string()));
+            if (chord.empty() || chord == conversation) continue;
+            if (std::includes(conversation.begin(), conversation.end(), chord.begin(), chord.end()) ||
+                std::includes(chord.begin(), chord.end(), conversation.begin(), conversation.end()))
+                return std::string("Conversation recording and ") + title + " overlap: " + chord_label(conversation) + " and " + chord_label(chord) + " would both fire";
+        }
     }
     return std::nullopt;
 }

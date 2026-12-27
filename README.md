@@ -24,6 +24,7 @@ is native C++: no Python, no virtual environment, no CUDA Toolkit at runtime.
 - [Hotkeys](#hotkeys)
 - [Settings](#settings)
 - [Delivery and the clipboard](#delivery-and-the-clipboard)
+- [Recording a conversation](#recording-a-conversation)
 - [Dictionary](#dictionary)
 - [Evaluation: your own test set](#evaluation-your-own-test-set)
 - [AI cleanup](#ai-cleanup)
@@ -49,6 +50,7 @@ is native C++: no Python, no virtual environment, no CUDA Toolkit at runtime.
 | **Dictate anywhere** | Hold `Ctrl+Win`, talk, let go. The text goes into whatever field had focus — a browser, an IDE, a chat box, a terminal. Tap instead of hold to start, tap again to stop. |
 | **Runs on your GPU** | Whisper on [CTranslate2](https://github.com/OpenNMT/CTranslate2), called directly from C++, `large-v3-turbo` by default. Several times faster than real time on a modern card. |
 | **AI cleanup** | `Ctrl+Shift+Win` sends the transcript through a local [Ollama](https://ollama.com) model first, which strips filler words and fixes punctuation without changing what you said. |
+| **Records conversations** | `Ctrl+Alt+Shift+R` records what the computer plays together with your microphone, a call for instance. Stop it and the whole recording is transcribed, pasted and saved. |
 | **Voice commands** | `Ctrl+Alt+Win` matches what you said against `commands.json` and runs it. Nothing is typed. Only listed actions can run. |
 | **Types or pastes** | Types character by character by default, which works in fields that block paste; switch to clipboard paste when you want speed. |
 | **Rebindable** | Every hotkey is yours to change, from the settings window. Any key, not just modifiers. |
@@ -199,6 +201,7 @@ command, amber transcribing or cleaning up. A click on it, left or right, opens 
 | `Ctrl+Alt+Win` | Voice command. Nothing is typed. |
 | any of the three | Stops whatever recording is running, whichever mode started it. |
 | `Esc` | Cancels: nothing is transcribed, delivered or run. |
+| `Ctrl+Alt+Shift+R` | Starts and stops a [conversation recording](#recording-a-conversation). `Esc` does not cancel it. |
 
 Hold longer than `hotkey_tap_seconds` (0.45 s) and it behaves as push-to-talk; a shorter
 tap toggles instead.
@@ -220,7 +223,7 @@ recorded by exactly the code that later has to recognise it.
 - A new chord takes effect on save. No restart.
 
 They are stored in `config.json` as `hotkey_dictation`, `hotkey_cleanup`,
-`hotkey_command` and `hotkey_cancel`, in the form `"ctrl+shift+win"`.
+`hotkey_command`, `hotkey_cancel` and `hotkey_conversation`, in the form `"ctrl+shift+win"`.
 
 One subtlety: cleanup is dictation *plus* `Shift`, so both chords match the same keys.
 The recording starts on the first chord and the mode is settled once
@@ -241,8 +244,8 @@ restart; everything else applies on save.
 | Page | Holds |
 | --- | --- |
 | **General** | Model, compute type, language, beam size, voice activity filter, update check, start with Windows, the version |
-| **Audio** | Microphone, sample rate, input normalisation |
-| **Hotkeys** | The four bindings, the tap threshold and the chord grace period |
+| **Audio** | Microphone, sample rate, input normalisation, the longest conversation recording and whether its audio is kept |
+| **Hotkeys** | The five bindings, the tap threshold and the chord grace period |
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |
 | **Voice commands** | Every command with whether it works on this machine, and the timings |
 | **AI cleanup** | Which Ollama model, whether it fits in the VRAM left over, and a download button |
@@ -343,6 +346,49 @@ respects **Leave the transcript in the clipboard**.
 Settings reset scrolling when changing sections; Save and Discard appear only while
 there are unsaved changes. Background GPU checks, restarts and utility scripts do not
 create console windows; a script command can opt in with `"show_console": true`.
+
+## Recording a conversation
+
+For a call, or someone talking through the speakers: `Ctrl+Alt+Shift+R` starts recording
+what the computer plays together with your microphone, and the same chord stops it. The
+whole recording is then transcribed, and the text is
+
+- pasted into the window that had focus when you stopped, if it still has it,
+- left on the clipboard,
+- saved as `%APPDATA%\LocalSTT\conversations\YYYY-MM-DD_HH-MM-SS.txt`.
+
+The tray menu has the same `Start conversation recording` and `Stop conversation
+recording`. While it records, the icon stays red and its tooltip shows the time so far.
+
+- **What is recorded.** The default output device through WASAPI loopback, and the
+  microphone dictation uses, mixed into one 16 kHz mono track. No driver or virtual audio
+  device is needed. A device unplugged or switched mid-call is picked up again; its part
+  is silence meanwhile, so the two sides stay in step.
+- **Dictation keeps working** while a conversation records, and between the pieces of
+  its transcription, which is decoded five minutes at a time.
+- **Esc does not stop it.** The cancel key only cancels dictation, so an Esc pressed in
+  some window during a call loses nothing. To throw a recording away, use `Discard
+  conversation recording` in the tray menu; it asks first.
+- **It stops by itself** after `Settings → Audio → Longest conversation recording` (180
+  minutes by default) and is transcribed. Nobody pressed anything then, so the text goes
+  to the clipboard and the file only, not into whatever window is in front.
+- **The audio is not kept** by default. It is written to `conversations\` as it is
+  recorded, so a crash does not lose it, and deleted once the text is saved. Turn on
+  `Keep conversation audio` to keep the WAV. When transcription fails or recognises
+  nothing, the WAV stays and the notification says where;
+  `localstt-cli.exe --transcribe-conversation FILE` transcribes it later the same way.
+- Dictionary replacements apply, as in dictation. The text is always pasted with
+  `Ctrl+V`, whatever the delivery setting: typing a long transcript key by key would take
+  minutes.
+
+`localstt-cli.exe --record-conversation 10` records 10 seconds into a WAV and reports what
+each source delivered, to check the devices without the tray app.
+
+The chord is changed in `Settings → Hotkeys` (`hotkey_conversation`). Windows has no
+shortcut on `Ctrl+Alt+Shift+R`, and its R is kept from the focused window. It cannot share
+keys with a dictation chord: a chord that contains another would fire both.
+
+---
 
 ## Dictionary
 
@@ -670,6 +716,7 @@ Everything the app writes lives in `%APPDATA%\LocalSTT`, never in the install fo
 | `history.jsonl` | Dictation history, if you turn it on; entries older than `Keep history for` (7 days by default) are deleted |
 | `command-history.jsonl` | What voice commands did |
 | `performance.json` | Timings for the last dictation |
+| `conversations\` | Transcripts of conversation recordings, and their audio until it is transcribed, or for good when kept |
 | `eval\` | Audio of recent dictations and the correct text you gave them ([Evaluation](#evaluation-your-own-test-set)) |
 | `preflight.json` | The last self-test result |
 | `update-check.json` | When updates were last checked, and the answer |
@@ -782,6 +829,9 @@ The Windows application uses CTranslate2 and Win32. Linux support would require 
 - Recordings for evaluation are **off** by default. When turned on in `Settings →
   Evaluation`, the audio of the last 50 dictations, and any you checked, stays in
   `%APPDATA%\LocalSTT\eval` until deleted; delete the folder to remove what was kept.
+- A conversation is recorded only from its hotkey or the tray menu, and the tray icon
+  stays red while it is. Its transcript stays in `%APPDATA%\LocalSTT\conversations` until
+  you delete it; the audio is deleted after transcription unless you keep it.
 - The clipboard is left alone by default.
 - Voice commands can only run what is listed in `commands.json`. Speech never executes an
   arbitrary shell command.

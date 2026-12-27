@@ -46,7 +46,10 @@ check's version comparison, release parsing and shared `update-check.json`; and 
 dictionary, cleanup prompt and the user-or-bundled lookup of editable files (the
 `dictionary` test also checks that the built-in cleanup prompt still matches
 `cleanup-prompt.txt`). It also checks log-mel extraction and tokenizer references against the
-original implementation. Audio tests include Unicode filenames and malformed input.
+original implementation. Audio tests include Unicode filenames and malformed input. The
+`conversation` test covers conversation recording without a device: device format
+conversion, resampling, silence filled into gaps so the computer's sound and the
+microphone stay aligned, mixing, cut points and the WAV file it streams to.
 
 The optional `test_localstt_ct2` target verifies real GPU decoding, word alignment,
 silence, in-flight cancellation and reuse. `tests/Test-Ct2.ps1` runs it with the
@@ -59,6 +62,11 @@ transcription through the compatible HTTP API:
 ```powershell
 .\native\tests\Test-NativeRuntime.ps1 -InstallDir .\native-install -Wav C:\Audio\speech.wav
 ```
+
+`localstt-cli.exe --record-conversation SECONDS` records the computer's sound and the
+microphone through the real devices and reports each source's format, packets, filled
+silence and peak level; `--transcribe-conversation WAV` decodes such a file as the tray
+does after a conversation. Neither needs the tray app, so both run beside it.
 
 The test must target a running native server, not the previous Python service.
 Use a second port and `--state-dir` when testing alongside the old application.

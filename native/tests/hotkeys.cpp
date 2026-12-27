@@ -65,6 +65,29 @@ int main() {
         values["cancel_on_escape"] = false;
         check(!hotkey_conflict(values), "A disabled cancel key cannot conflict");
 
+        // The conversation toggle stays apart from the modes: no shared chord, and neither may
+        // contain the other, or one press would fire both.
+        Json conversation = {{"hotkey_dictation", "ctrl+win"}, {"hotkey_cleanup", "ctrl+shift+win"}, {"hotkey_command", "ctrl+alt+win"},
+                             {"hotkey_cancel", "esc"}, {"cancel_on_escape", true}, {"hotkey_conversation", "ctrl+alt+shift+r"}};
+        check(!hotkey_conflict(conversation), "The default conversation chord conflicts with nothing");
+        check(!hotkey_conflict(default_config()), "The shipped defaults conflict with nothing");
+        conversation["hotkey_conversation"] = "ctrl+win+r";
+        conflict = hotkey_conflict(conversation);
+        check(conflict && conflict->find("Conversation recording and Dictation overlap") == 0, "A conversation chord containing dictation's overlaps");
+        conversation["hotkey_conversation"] = "win+ctrl+alt";
+        check(hotkey_conflict(conversation).has_value(), "A conversation chord equal to the command chord conflicts");
+        conversation["hotkey_conversation"] = "win";
+        check(hotkey_conflict(conversation).has_value(), "A conversation chord inside a mode chord overlaps");
+        conversation["hotkey_conversation"] = "esc";
+        check(hotkey_conflict(conversation).has_value(), "The cancel key cannot toggle a conversation");
+        conversation["hotkey_conversation"] = "f9";
+        check(!hotkey_conflict(conversation), "An unrelated key is fine");
+        conversation["hotkey_conversation"] = "ctrl+alt+shift+r";
+        auto toggles = Bindings::from_config(conversation);
+        check(toggles.toggles_conversation({"ctrl", "alt", "shift", "r"}) && !toggles.toggles_conversation({"ctrl", "alt", "r"}), "Conversation chord");
+        check(!toggles.match({"ctrl", "alt", "shift", "r"}), "The conversation chord is no dictation mode");
+        check(!Bindings::from_config(config).toggles_conversation({"ctrl", "alt", "shift", "r"}), "No binding, no toggle");
+
         ChordRecorder recorder;
         recorder.press("ctrl");
         recorder.press("shift");

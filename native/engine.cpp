@@ -225,7 +225,7 @@ Result Engine::transcribe(const std::vector<float>& audio,std::string language,i
     r.json["language"]=p.whisper_lang_str_fn(p.whisper_full_lang_id_fn(p.ctx));r.json["processing_time"]=elapsed(start); return r;
 }
 Json Engine::health() const { std::lock_guard lock(p_->mutex); auto j=p_->loaded; if(!p_->ctx&&!p_->ct2)j={{"status","loading"},{"python_required",false}}; auto c=p_->config.snapshot();j["language"]=c["language"];j["live_dictation"]=c["live_dictation"];j["version"]=version;j["copy_to_clipboard"]=c["copy_to_clipboard"];
-    j["hotkeys"]={{"dictation",c["hotkey_dictation"]},{"cleanup",c["hotkey_cleanup"]},{"command",c["hotkey_command"]},{"cancel",c.value("cancel_on_escape",true)?c["hotkey_cancel"]:Json()}};return j; }
+    j["hotkeys"]={{"dictation",c["hotkey_dictation"]},{"cleanup",c["hotkey_cleanup"]},{"command",c["hotkey_command"]},{"cancel",c.value("cancel_on_escape",true)?c["hotkey_cancel"]:Json()},{"conversation",c.value("hotkey_conversation",std::string())}};return j; }
 Json Engine::gpu_info() const { std::lock_guard lock(p_->mutex); return p_->gpu; }
 Service::Service(Config& c):engine(c),config_(c){}
 void Service::shutdown(){http_stopping=true;std::lock_guard lock(clients_mutex);for(auto client:clients)client->stop();}

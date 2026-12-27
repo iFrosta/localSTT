@@ -28,7 +28,11 @@ struct Bindings {
     // dictation, cleanup, command; an empty chord is a binding the user cleared.
     std::vector<std::pair<std::string, KeyChord>> modes;
     KeyChord cancel;
+    // Starts or stops a conversation recording. Kept apart from the modes: it is a toggle
+    // that never joins a dictation's chord tracking, and the cancel key does not touch it.
+    KeyChord conversation;
     static Bindings from_config(const Json& config);
+    bool toggles_conversation(const KeyChord& held) const { return !conversation.empty() && std::includes(held.begin(), held.end(), conversation.begin(), conversation.end()); }
     // The most specific binding fully held. Bindings overlap on purpose (cleanup is
     // dictation plus Shift), so the longest chord wins.
     std::optional<std::string> match(const KeyChord& held) const;
@@ -40,7 +44,8 @@ struct Bindings {
     bool operator==(const Bindings&) const = default;
 };
 
-// Two actions on one chord would leave whichever loses the tie unreachable.
+// Two actions on one chord would leave whichever loses the tie unreachable, and a
+// conversation chord that contains a dictation chord (or is part of one) would start both.
 // Returns the message to show, or nullopt when the settings can be saved.
 std::optional<std::string> hotkey_conflict(const Json& values);
 

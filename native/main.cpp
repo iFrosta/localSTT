@@ -20,7 +20,10 @@
 using namespace localstt;
 using namespace std::chrono_literals;
 namespace {
-std::array<std::atomic<bool>,256> keys{},chord_keys{}; std::array<bool,256> swallowed{},captured{}; std::atomic<bool> cancel_requested=false;
+std::array<std::atomic<bool>,256> keys{},chord_keys{}; std::array<bool,256> swallowed{},captured{}; std::atomic<bool> cancel_requested=false,conversation_requested=false;
+// Whether the conversation chord was complete at the last key event: one press, one toggle.
+bool conversation_held=false;
+bool is_modifier(unsigned vk){return vk==VK_CONTROL||vk==VK_LCONTROL||vk==VK_RCONTROL||vk==VK_SHIFT||vk==VK_LSHIFT||vk==VK_RSHIFT||vk==VK_MENU||vk==VK_LMENU||vk==VK_RMENU;}
 // Read by the hook and tick(), which both run on the UI thread; delivery workers only
 // read chord_keys.
 Bindings bindings;
@@ -41,8 +44,13 @@ LRESULT CALLBACK keyboard(int code,WPARAM wp,LPARAM lp){
         if(recorder&&GetForegroundWindow()==GetAncestor(recorder,GA_ROOT)){PostMessageW(recorder,capture_message,vk,down);if(down){captured[vk]=true;return 1;}}
         else if(!recorder){
             if(down&&!was_down&&bindings.cancels(held()))cancel_requested=true;
+            // The conversation chord toggles once per press. The key that completes it is kept
+            // from the focused window, so Ctrl+Alt+Shift+R does not also reach the app.
+            const bool conversation=bindings.toggles_conversation(held()),completes=conversation&&!conversation_held&&down&&!was_down;conversation_held=conversation;
+            if(completes)conversation_requested=true;
             // Win completing a binding must not reach the shell, or releasing it opens Start.
-            if(vk==VK_LWIN||vk==VK_RWIN){if(down){if(!was_down){auto keys_held=held();auto mode=bindings.match(keys_held);swallowed[vk]=false;if(mode)for(auto& [name,chord]:bindings.modes)if(name==*mode)swallowed[vk]=chord.contains("win");}if(swallowed[vk])return 1;}else{bool suppress=swallowed[vk];swallowed[vk]=false;if(suppress)return 1;}}
+            if(vk==VK_LWIN||vk==VK_RWIN){if(down){if(!was_down){auto keys_held=held();auto mode=bindings.match(keys_held);swallowed[vk]=completes;if(mode)for(auto& [name,chord]:bindings.modes)if(name==*mode)swallowed[vk]=swallowed[vk]||chord.contains("win");}if(swallowed[vk])return 1;}else{bool suppress=swallowed[vk];swallowed[vk]=false;if(suppress)return 1;}}
+            else if(!is_modifier(vk)){if(down){if(completes)swallowed[vk]=true;if(swallowed[vk])return 1;}else if(swallowed[vk]){swallowed[vk]=false;return 1;}}
         }
     }}return CallNextHookEx(nullptr,code,wp,lp);
 }
@@ -76,6 +84,26 @@ bool keys_released(std::atomic<bool>* cancelled){for(int i=0;i<100&&(modifiers_d
 size_t type_all(Target target,std::wstring_view text,const Json& cfg,std::atomic<bool>* cancelled,size_t burst=128){
     size_t pos=0;while(pos<text.size()&&(!cancelled||!cancelled->load())){auto n=std::min(size_t(512),text.size()-pos);if(n&&text[pos+n-1]>=0xd800&&text[pos+n-1]<=0xdbff&&pos+n<text.size())++n;auto count=type_text(target,text.substr(pos,n),cfg.value("typewrite_interval_seconds",.001),burst);pos+=count;if(count<n)break;}
     return pos;
+}
+// A long recording, a piece at a time (five minutes by default), each piece ending in the
+// quietest half second near its end and decoded with the text so far as context. Dictation can
+// run between pieces. Shared by the tray's conversation recording and --transcribe-conversation.
+struct LongTranscript{std::wstring text;int pieces=0;double processing=0;};
+LongTranscript transcribe_long(Service& service,const fs::path& wav,const Json& cfg,std::atomic<bool>* cancel,std::atomic<int>* done=nullptr,std::atomic<int>* total_pieces=nullptr,double piece_seconds=300){
+    const auto total=wav_samples(wav);const size_t piece=static_cast<size_t>(std::max(10.0,piece_seconds)*conversation_rate),search=std::min(piece/2,size_t(30*conversation_rate));
+    if(total_pieces)*total_pieces=static_cast<int>(std::max<unsigned long long>(1,(total+piece-1)/piece));
+    LongTranscript out;unsigned long long position=0;
+    while(position<total&&!(cancel&&*cancel)){
+        auto audio=read_wav(wav,position,static_cast<size_t>(std::min<unsigned long long>(total-position,piece)));if(audio.empty())break;
+        if(position+audio.size()<total)audio.resize(quiet_cut(audio.data(),audio.size(),piece-search,piece));
+        position+=audio.size();normalize_peak(audio,cfg.value("input_normalize_peak",.35),cfg.value("input_max_gain",25.0));
+        size_t from=out.text.size()>1000?out.text.size()-1000:0;if(from<out.text.size()&&out.text[from]>=0xDC00&&out.text[from]<=0xDFFF)++from;
+        auto r=service.transcribe(audio,cfg.value("language","auto"),0,false,false,cancel,utf8(std::wstring_view(out.text).substr(from)));
+        if(cancel&&*cancel)break;r.finalize_text();out.processing+=r.json.value("processing_time",0.0);
+        if(!r.hypothesis.text.empty()){if(!out.text.empty())out.text+=L' ';out.text+=r.hypothesis.text;}
+        ++out.pieces;if(done)++*done;
+    }
+    return out;
 }
 class Api {
     httplib::Server server_;std::thread thread_;Service& service_;std::atomic<bool>& ready_;
@@ -111,9 +139,16 @@ struct Session {
     ~Session(){if(worker.joinable())worker.join();}
     void finish(bool cancelled){if(cancelled)cancel=true;recorder.stop();{std::lock_guard lock(mutex);stop=true;}if(live){if(cancelled)live->cancel();else live->stop();}changed.notify_all();}
 };
+// A conversation recording: captured until it is stopped, then transcribed whole in the
+// background while dictation stays available.
+struct Conversation {
+    ConversationRecorder recorder;fs::path wav,text;Json config;Target target;double seconds=0;std::thread worker;
+    std::atomic<bool> transcribing=false,done=false,cancel=false;std::atomic<int> piece=0,pieces=0;
+    ~Conversation(){cancel=true;recorder.stop();if(worker.joinable())worker.join();}
+};
 class App {
     Config& cfg_;Service service_;Commands commands_;std::atomic<bool> ready_=false;Api api_;Ui ui_;
-    std::shared_ptr<Session> session_;std::future<void> init_,maintenance_;std::atomic<bool> quitting_=false;
+    std::shared_ptr<Session> session_;std::shared_ptr<Conversation> conversation_;std::future<void> init_,maintenance_;std::atomic<bool> quitting_=false;
     std::mutex status_mutex_,text_mutex_;Json status_={{"state","loading"},{"ready",false}};std::wstring last_;
     ChordTracker chords_;std::optional<Release> update_;bool bindings_logged_=false;const std::chrono::steady_clock::time_point began_=std::chrono::steady_clock::now();
     bool pending_=false;std::string pending_mode_;Target pending_target_{};bool restart_=false;
@@ -144,7 +179,63 @@ class App {
     }
     void cancel_session(){if(session_&&!session_->done&&!session_->cancel){session_->finish(true);notify("Recording cancelled");}}
     void log_bindings(const char* headline,const Json& cfg){
-        log(std::string(headline)+": "+chord_label(cfg.value("hotkey_dictation",std::string()))+"=dictation, "+chord_label(cfg.value("hotkey_cleanup",std::string()))+"=cleanup, "+chord_label(cfg.value("hotkey_command",std::string()))+"=command; any of them stops the active recording, "+chord_label(bindings.cancel)+" cancels it");
+        log(std::string(headline)+": "+chord_label(cfg.value("hotkey_dictation",std::string()))+"=dictation, "+chord_label(cfg.value("hotkey_cleanup",std::string()))+"=cleanup, "+chord_label(cfg.value("hotkey_command",std::string()))+"=command; any of them stops the active recording, "+chord_label(bindings.cancel)+" cancels it; "+chord_label(bindings.conversation)+" starts or stops a conversation recording");
+    }
+    // Conversation recording. conversation_ is only touched on the UI thread (hotkeys, the
+    // tray menu, tick and the status the tray reads); the worker owns the transcription.
+    Json conversation_status(){
+        if(!conversation_||conversation_->done)return nullptr;auto& c=*conversation_;
+        if(c.transcribing)return {{"state","transcribing"},{"seconds",c.seconds},{"piece",c.piece.load()},{"pieces",c.pieces.load()}};
+        return {{"state","recording"},{"seconds",c.recorder.seconds()}};
+    }
+    void toggle_conversation(Target target){
+        if(conversation_&&conversation_->done)conversation_.reset();
+        if(!conversation_){start_conversation();return;}
+        if(conversation_->transcribing){notify("The last conversation is still being transcribed");return;}
+        stop_conversation(target,"");
+    }
+    void start_conversation(){
+        if(!ready_){notify("Model is not ready yet");return;}
+        auto c=std::make_shared<Conversation>();c->config=cfg_.snapshot();
+        const auto dir=cfg_.state_dir/L"conversations";std::error_code ec;fs::create_directories(dir,ec);
+        // Named after the moment it began; a second one in the same second gets a suffix.
+        const auto base=conversation_name(std::time(nullptr));auto name=base;
+        for(int i=2;fs::exists(dir/wide(name+".wav"),ec)||fs::exists(dir/wide(name+".txt"),ec);++i)name=base+"-"+std::to_string(i);
+        c->wav=dir/wide(name+".wav");c->text=dir/wide(name+".txt");
+        try{c->recorder.start(c->config,c->wav);}catch(const std::exception&e){fs::remove(c->wav,ec);log(std::string("conversation: ")+e.what());notify_error(std::string("Conversation not recorded: ")+e.what());return;}
+        conversation_=c;log("conversation: recording to "+utf8(c->wav.wstring()));
+        const auto chord=parse_chord(c->config.value("hotkey_conversation",std::string()));const auto warning=c->recorder.warning();
+        notify((warning.empty()?std::string("Recording the conversation: computer sound and microphone."):warning+".")+(chord.empty()?" Stop it from the tray menu.":" "+chord_label(chord)+" again stops it and pastes the text."));
+    }
+    // target: where the text is pasted; none (an automatic stop) leaves it on the clipboard only.
+    void stop_conversation(Target target,const std::string& reason){
+        auto c=conversation_;if(!c||c->transcribing||c->done)return;
+        c->recorder.stop();c->seconds=c->recorder.seconds();c->target=target;c->transcribing=true;
+        log("conversation: stopped after "+elapsed_label(c->seconds)+(reason.empty()?std::string():" ("+reason+")")+"; "+c->recorder.stats().dump());
+        notify((reason.empty()?std::string():reason+". ")+"Transcribing the conversation ("+elapsed_label(c->seconds)+")…");
+        // A plain pointer: conversation_ owns it, and its destructor joins this thread.
+        c->worker=std::thread([this,conversation=c.get()]{transcribe_conversation(*conversation);conversation->done=true;});
+    }
+    void discard_conversation(){
+        auto c=conversation_;if(!c||c->transcribing||c->done)return;
+        c->recorder.stop();std::error_code ec;fs::remove(c->wav,ec);c->done=true;
+        log("conversation: discarded after "+elapsed_label(c->recorder.seconds()));notify("Conversation recording discarded");
+    }
+    void transcribe_conversation(Conversation& c){
+        const auto& cfg=c.config;const auto where=utf8(c.wav.wstring());
+        try{
+            const auto [text,pieces,processing]=transcribe_long(service_,c.wav,cfg,&c.cancel,&c.piece,&c.pieces);
+            if(c.cancel){log("conversation: transcription interrupted; the recording is kept in "+where);return;}
+            log("conversation: "+std::to_string(pieces)+" pieces, "+std::to_string(text.size())+" characters, "+std::to_string(processing)+" s of recognition");
+            if(trim(text).empty()){notify("No speech was recognised in the conversation. The recording is kept in "+where);return;}
+            {std::ofstream f(c.text,std::ios::binary|std::ios::trunc);f<<utf8(text);if(!f)throw std::runtime_error("Cannot save "+utf8(c.text.wstring()));}
+            remember(text);clipboard_text(text);
+            // Pasted only where the recording was stopped, if that window still has focus.
+            DWORD owner=0;if(c.target.window)GetWindowThreadProcessId(c.target.window,&owner);
+            const bool pasted=c.target.window&&owner!=GetCurrentProcessId()&&keys_released(&c.cancel)&&target_matches(c.target)&&!modifiers_down()&&paste_text(c.target,text,false,0);
+            if(!cfg.value("conversation_keep_audio",false)){std::error_code ec;fs::remove(c.wav,ec);}
+            notify("Conversation transcribed ("+elapsed_label(c.seconds)+"): "+(pasted?"pasted, ":"")+"copied to the clipboard and saved to "+utf8(c.text.wstring()));
+        }catch(const std::exception&e){log(std::string("conversation: ")+e.what());notify_error("Conversation not transcribed: "+std::string(e.what())+". The recording is kept in "+where);}
     }
     void remember(std::wstring text){std::lock_guard lock(text_mutex_);last_=std::move(text);std::ofstream f(cfg_.state_dir/L"last-transcript.txt",std::ios::binary|std::ios::trunc);f<<utf8(last_);}
     void deliver(Target target,std::wstring text,const Json& cfg,std::atomic<bool>* cancelled=nullptr){
@@ -252,6 +343,8 @@ class App {
         if(action=="start"||action=="cleanup"||action=="command")start(action=="start"?"dictation":action,capture_target());
         else if(action=="cancel")cancel_session();
         else if(action=="stop"){if(session_&&!session_->done)session_->finish(false);}
+        else if(action=="conversation")toggle_conversation(capture_target());
+        else if(action=="conversation-discard")discard_conversation();
         else if(action=="repeat") {if(session_&&!session_->done)return;auto target=capture_target();std::wstring text;{std::lock_guard lock(text_mutex_);text=last_;}if(!text.empty()){if(maintenance_.valid()&&maintenance_.wait_for(0s)!=std::future_status::ready)return;maintenance_=std::async(std::launch::async,[this,target,text]{deliver(target,text,cfg_.snapshot());});}}
         else if(action=="quit"||action=="restart"){quitting_=true;if(action=="restart")restart_=true;if(session_&&!session_->done)session_->finish(true);if(action=="restart")PostMessageW(FindWindowW(L"LocalSTT.Native.Host",nullptr),WM_CLOSE,0,0);}
         else maintain(action);
@@ -259,13 +352,23 @@ class App {
     void tick(){
         if(quitting_)return;if(session_&&session_->done){if(session_->worker.joinable())session_->worker.join();session_.reset();}
         auto cfg=cfg_.snapshot();prune_old_history(cfg);
+        if(conversation_&&conversation_->done&&conversation_->worker.joinable())conversation_->worker.join();
+        if(conversation_&&conversation_->done)conversation_.reset();
+        // A recording that failed (the disk filled up) or reached its limit is transcribed as
+        // far as it got. Nobody pressed anything, so the text is not pasted anywhere.
+        if(conversation_&&!conversation_->transcribing){
+            const int limit=cfg.value("conversation_max_minutes",180);
+            if(auto error=conversation_->recorder.error();!error.empty())stop_conversation({},"Recording stopped: "+error);
+            else if(conversation_->recorder.seconds()>=limit*60.0)stop_conversation({},"Reached the "+elapsed_label(limit*60.0)+" limit");
+        }
         // Bindings follow config.json on every tick, so an edit applies without a restart.
         if(auto next=Bindings::from_config(cfg);!(next==bindings)||!bindings_logged_){
             bindings=std::move(next);auto chord=bindings.keys();for(unsigned i=0;i<chord_keys.size();++i){auto name=key_name(i);chord_keys[i]=name&&chord.contains(*name);}
             log_bindings(bindings_logged_?"hotkeys rebound":"global hotkeys ready",cfg);bindings_logged_=true;
         }
         // A settings field is recording a chord; nothing pressed meanwhile is a hotkey.
-        if(capture_window()){chords_.reset();cancel_requested=false;return;}
+        if(capture_window()){chords_.reset();cancel_requested=false;conversation_requested=false;return;}
+        if(conversation_requested.exchange(false)){log("hotkeys: "+chord_label(bindings.conversation)+" toggles the conversation recording");toggle_conversation(capture_target());}
         if(cancel_requested.exchange(false)){pending_=false;cancel_session();}
         // The hook can miss a release (a key let go over an elevated window, or while the screen
         // was locked); a key it still thinks is down turned Ctrl+Win into Ctrl+Alt+Win, a voice
@@ -280,7 +383,7 @@ class App {
         if(step.mode&&session_){std::lock_guard lock(session_->mutex);if(!session_->mode_ready){session_->mode=*step.mode;log("hotkeys: "+chord_label(keys_held)+" makes it "+*step.mode);}}
     }
 public:
-    App(Config& c):cfg_(c),service_(c),commands_(c),api_(service_,ready_),ui_(c,{[this]{tick();},[this](std::string a){action(std::move(a));},[this]{std::lock_guard lock(status_mutex_);return status_;}}){}
+    App(Config& c):cfg_(c),service_(c),commands_(c),api_(service_,ready_),ui_(c,{[this]{tick();},[this](std::string a){action(std::move(a));},[this]{Json s;{std::lock_guard lock(status_mutex_);s=status_;}if(auto c=conversation_status();!c.is_null())s["conversation"]=c;return s;}}){}
     int run(){
         std::ifstream last(cfg_.state_dir/L"last-transcript.txt",std::ios::binary);if(last){std::string text((std::istreambuf_iterator<char>(last)),{});last_=wide(text);}
         init_=std::async(std::launch::async,[this]{try{service_.engine.load();ready_=true;auto health=service_.engine.health();auto devices=Recorder::devices();auto commands=commands_.statuses();auto rec=service_.cleanup_recommendation();{
@@ -294,13 +397,15 @@ public:
         for(size_t i=0;i<keys.size();++i)keys[i]=(GetAsyncKeyState(int(i))&0x8000)!=0;
         keys[VK_CONTROL]=false;keys[VK_SHIFT]=false;keys[VK_MENU]=false;
         HHOOK hook=SetWindowsHookExW(WH_KEYBOARD_LL,keyboard,GetModuleHandleW(nullptr),0);if(!hook)notify_error("Global hotkeys unavailable; use tray controls");
-        int code=ui_.run();if(hook)UnhookWindowsHookEx(hook);quitting_=true;service_.shutdown();if(session_){session_->finish(true);if(session_->worker.joinable())session_->worker.join();session_.reset();}if(init_.valid())init_.wait();if(maintenance_.valid())maintenance_.wait();return restart_?42:code;
+        int code=ui_.run();if(hook)UnhookWindowsHookEx(hook);quitting_=true;service_.shutdown();
+        // Closing mid-conversation keeps the audio: it can be transcribed later from the file.
+        if(conversation_&&!conversation_->done){if(!conversation_->transcribing)log("conversation: LocalSTT closed while recording; the recording is kept in "+utf8(conversation_->wav.wstring()));conversation_.reset();}if(session_){session_->finish(true);if(session_->worker.joinable())session_->worker.join();session_.reset();}if(init_.valid())init_.wait();if(maintenance_.valid())maintenance_.wait();return restart_?42:code;
     }
 };
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}
 int entry(int argc,wchar_t** argv){
     std::map<std::wstring,std::wstring> options;for(int i=1;i<argc;++i){std::wstring key=argv[i];if(!key.starts_with(L"--"))throw std::runtime_error("Unknown argument");options[key]=(i+1<argc&&!std::wstring(argv[i+1]).starts_with(L"--"))?argv[++i]:L"";}
-    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --live-model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
+    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--record-conversation SECONDS [--output WAV]  (computer sound + microphone, no model)\n--transcribe-conversation WAV [--piece-seconds N]  (as the tray does after a conversation)\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --live-model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
     if(options.contains(L"--version")){std::cout<<"LocalSTT "<<version<<" (native, CTranslate2 4.8.2; no Python)\n";return 0;}
     fs::path state=options.contains(L"--state-dir")?fs::path(options[L"--state-dir"]):default_state();
     fs::path root=options.contains(L"--root")?fs::path(options[L"--root"]):executable_dir();fs::create_directories(state);set_log_dir(state/L"logs");Config cfg(state,root);
@@ -308,7 +413,7 @@ int entry(int argc,wchar_t** argv){
     if(options.contains(L"--model"))override["model"]=utf8(options[L"--model"]);if(options.contains(L"--compute-type"))override["compute_type"]=utf8(options[L"--compute-type"]);if(options.contains(L"--live-model"))override["live_model"]=utf8(options[L"--live-model"]);
     // A one-off run (a benchmark, a test) uses its options without saving them into config.json;
     // only the tray application keeps them, as before.
-    const bool one_off=std::ranges::any_of(std::array{L"--transcribe",L"--transcribe-list",L"--simulate-live",L"--serve",L"--self-test",L"--type",L"--devices",L"--microphone-test"},[&](const wchar_t* o){return options.contains(o);});
+    const bool one_off=std::ranges::any_of(std::array{L"--transcribe",L"--transcribe-list",L"--simulate-live",L"--serve",L"--self-test",L"--type",L"--devices",L"--microphone-test",L"--record-conversation",L"--transcribe-conversation"},[&](const wchar_t* o){return options.contains(o);});
     if(!override.empty()){if(one_off)cfg.override_for_run(override);else cfg.update(override);}
     if(options.contains(L"--type")){
         // Types a UTF-8 file into a window the caller names, the way dictation delivery types,
@@ -323,8 +428,17 @@ int entry(int argc,wchar_t** argv){
         return sent==wide_text.size()?0:1;
     }
     if(options.contains(L"--devices")){std::cout<<Recorder::devices().dump(2)<<'\n';return 0;}
+    if(options.contains(L"--record-conversation")){
+        // Records the computer's sound and the microphone for SECONDS into a WAV, as the tray's
+        // conversation recording does, and prints what each source delivered. No model is loaded.
+        const double seconds=std::stod(options[L"--record-conversation"]);if(!(seconds>0&&seconds<=3600))throw std::runtime_error("--record-conversation takes 1 to 3600 seconds");
+        const fs::path out=options.contains(L"--output")?fs::path(options[L"--output"]):fs::temp_directory_path()/L"localstt-conversation-test.wav";
+        ConversationRecorder recorder;recorder.start(cfg.snapshot(),out);const auto warning=recorder.warning();Sleep(static_cast<DWORD>(seconds*1000));recorder.stop();
+        auto report=recorder.stats();report["file"]=utf8(out.wstring());report["wall_seconds"]=recorder.seconds();if(!warning.empty())report["warning"]=warning;if(!recorder.error().empty())report["error"]=recorder.error();
+        std::cout<<report.dump(2)<<'\n';return recorder.error().empty()?0:1;
+    }
     if(options.contains(L"--microphone-test")){Recorder recorder;recorder.start(cfg.snapshot());Sleep(500);recorder.stop();double seconds=recorder.duration();std::cout<<Json({{"microphone_ok",seconds>.1},{"captured_seconds",seconds}}).dump()<<'\n';return seconds>.1?0:1;}
-    if(options.contains(L"--simulate-live")||options.contains(L"--transcribe")||options.contains(L"--transcribe-list")||options.contains(L"--serve")||options.contains(L"--self-test")||options.contains(L"--cleanup-model")){
+    if(options.contains(L"--simulate-live")||options.contains(L"--transcribe")||options.contains(L"--transcribe-conversation")||options.contains(L"--transcribe-list")||options.contains(L"--serve")||options.contains(L"--self-test")||options.contains(L"--cleanup-model")){
         Service s(cfg);s.engine.load();
         if(options.contains(L"--cleanup-model")){auto rec=s.cleanup_recommendation();std::string model=utf8(options[L"--cleanup-model"]);if(model.empty())model=rec["best_installed"].is_string()?rec["best_installed"].get<std::string>():rec.value("pull","");if(model.empty())throw std::runtime_error("No cleanup model could be selected");if(options.contains(L"--pull")||options.contains(L"--apply")){Json change={{"ollama_model",model}};if(options.contains(L"--timeout"))change["ollama_timeout_seconds"]=std::stod(options[L"--timeout"]);if(options.contains(L"--pull"))s.pull_cleanup(model);cfg.update(change);}rec["selected"]=model;std::cout<<rec.dump(2)<<'\n';return 0;}
         if(options.contains(L"--simulate-live")){
@@ -354,6 +468,13 @@ int entry(int argc,wchar_t** argv){
                     row.update(r.json);row["beam_size"]=cfg.snapshot().value("beam_size",5);}catch(const std::exception&e){row["error"]=e.what();}
                 std::cerr<<file<<": "<<row.value("processing_time",0.0)<<" s\n";results.push_back(std::move(row));}
             auto text=results.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}else std::cout<<text<<'\n';return 0;
+        }
+        if(options.contains(L"--transcribe-conversation")){
+            // A conversation WAV transcribed exactly as the tray does after a recording, without
+            // pasting or saving anything. --piece-seconds shortens the pieces to test the cuts.
+            const auto began=std::chrono::steady_clock::now();const double piece=options.contains(L"--piece-seconds")?std::stod(options[L"--piece-seconds"]):300;
+            auto r=transcribe_long(s,fs::path(options[L"--transcribe-conversation"]),cfg.snapshot(),nullptr,nullptr,nullptr,piece);
+            std::cout<<Json({{"text",utf8(r.text)},{"pieces",r.pieces},{"processing_seconds",r.processing},{"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()}}).dump(2)<<'\n';return 0;
         }
         if(options.contains(L"--transcribe")){auto r=s.transcribe(decode_audio(options[L"--transcribe"]));if(options.contains(L"--cleanup")){r.hypothesis.text=wide(s.cleanup(r.json.value("text","")));r.finalize_text();}auto text=r.json.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;}
         if(options.contains(L"--self-test")){auto r=s.preflight();Commands commands(cfg);r["commands"]=commands.statuses();write_json(state/L"preflight.json",r);std::cout<<r.dump(2)<<'\n';return r.value("ok",false)?0:1;}

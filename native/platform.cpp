@@ -3,6 +3,8 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 #include <ole2.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -13,6 +15,8 @@
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include <future>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -389,6 +393,318 @@ Json Recorder::devices() {
     }
     return result;
 }
+
+namespace {
+#ifndef DRV_QUERYFUNCTIONINSTANCEID
+#define DRV_QUERYFUNCTIONINSTANCEID (DRV_RESERVED + 17)
+#define DRV_QUERYFUNCTIONINSTANCEIDSIZE (DRV_RESERVED + 18)
+#endif
+// PKEY_Device_FriendlyName, spelled out so no GUID library is needed.
+const PROPERTYKEY device_friendly_name = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+// The audio endpoint behind a waveIn device ID: the microphone dictation records from,
+// opened through WASAPI so both sources of a conversation share one clock.
+std::wstring wave_in_endpoint(UINT id) {
+    const auto device = reinterpret_cast<HWAVEIN>(static_cast<UINT_PTR>(id));
+    ULONG bytes = 0;
+    if (waveInMessage(device, DRV_QUERYFUNCTIONINSTANCEIDSIZE, reinterpret_cast<DWORD_PTR>(&bytes), 0) != MMSYSERR_NOERROR || bytes < sizeof(wchar_t))
+        throw std::runtime_error("Cannot find the selected microphone's audio endpoint");
+    std::wstring text(bytes / sizeof(wchar_t), L'\0');
+    if (waveInMessage(device, DRV_QUERYFUNCTIONINSTANCEID, reinterpret_cast<DWORD_PTR>(text.data()), bytes) != MMSYSERR_NOERROR)
+        throw std::runtime_error("Cannot find the selected microphone's audio endpoint");
+    text.resize(wcsnlen(text.c_str(), text.size()));
+    return text;
+}
+// QueryPerformanceCounter in 100 ns units, the clock WASAPI stamps packets with.
+long long qpc_100ns() {
+    static const long long frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return counter.QuadPart / frequency * 10000000 + counter.QuadPart % frequency * 10000000 / frequency;
+}
+const char* sample_type_name(SampleType type) {
+    switch (type) {
+    case SampleType::float32: return "float32";
+    case SampleType::pcm16: return "pcm16";
+    case SampleType::pcm24: return "pcm24";
+    case SampleType::pcm32: return "pcm32";
+    }
+    return "?";
+}
+}
+
+struct ConversationRecorder::Impl {
+    struct Source {
+        const char* name = "";
+        bool loopback = false;
+        std::optional<UINT> wave_id; // Microphone only; none follows the Windows default.
+        ComPtr<IAudioClient> client;
+        ComPtr<IAudioCaptureClient> capture;
+        std::wstring device_id, device_name;
+        StreamFormat format;
+        std::unique_ptr<Resampler> resampler;
+        StreamAligner aligner;
+        std::vector<float> mono, resampled;
+        double retry_at = 0;
+        std::string error;
+        unsigned long long packets = 0, captured = 0, silence = 0, dropped = 0, untimed = 0;
+        double lead = 0; // Seconds the latest timestamp was ahead of the clock.
+        int opens = 0;
+        float peak = 0;
+        bool follows_default() const { return loopback || !wave_id; }
+    };
+    Source sources[2]; // 0: microphone, 1: computer sound.
+    ConversationMix mix;
+    WavWriter wav;
+    std::thread worker;
+    std::atomic<bool> stopping{false}, active{false};
+    std::atomic<long long> stopped_at{0};
+    long long started = 0;
+    mutable std::mutex mutex;
+    std::string error, warning;
+    Json published = Json::object();
+    std::mutex lifecycle;
+
+    double now() const { return static_cast<double>(qpc_100ns() - started) / 1e7; }
+    void close(Source& s) {
+        if (s.client) s.client->Stop();
+        s.capture.Reset();
+        s.client.Reset();
+    }
+    ComPtr<IMMDevice> endpoint(IMMDeviceEnumerator* devices, const Source& s) {
+        ComPtr<IMMDevice> device;
+        if (s.loopback) check_hr(devices->GetDefaultAudioEndpoint(eRender, eConsole, &device), "Find the default output device");
+        else if (!s.wave_id) check_hr(devices->GetDefaultAudioEndpoint(eCapture, eConsole, &device), "Find the default microphone");
+        else check_hr(devices->GetDevice(wave_in_endpoint(*s.wave_id).c_str(), &device), "Find the selected microphone");
+        return device;
+    }
+    static std::wstring id_of(IMMDevice* device) {
+        LPWSTR id = nullptr;
+        check_hr(device->GetId(&id), "Read the audio device ID");
+        std::wstring result = id;
+        CoTaskMemFree(id);
+        return result;
+    }
+    void open(IMMDeviceEnumerator* devices, Source& s) {
+        close(s);
+        auto device = endpoint(devices, s);
+        s.device_id = id_of(device.Get());
+        s.device_name.clear();
+        ComPtr<IPropertyStore> properties;
+        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
+            PROPVARIANT name;
+            PropVariantInit(&name);
+            if (SUCCEEDED(properties->GetValue(device_friendly_name, &name)) && name.vt == VT_LPWSTR) s.device_name = name.pwszVal;
+            PropVariantClear(&name);
+        }
+        ComPtr<IAudioClient> client;
+        check_hr(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client), s.loopback ? "Open the output device" : "Open the microphone");
+        WAVEFORMATEX* raw = nullptr;
+        check_hr(client->GetMixFormat(&raw), "Read the device format");
+        std::unique_ptr<WAVEFORMATEX, decltype(&CoTaskMemFree)> format(raw, &CoTaskMemFree);
+        s.format = stream_format(*format);
+        // 200 ms of buffer; it is drained every 10 ms.
+        check_hr(client->Initialize(AUDCLNT_SHAREMODE_SHARED, s.loopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0, 2000000, 0, format.get(), nullptr),
+                 s.loopback ? "Capture the computer's sound" : "Capture the microphone");
+        ComPtr<IAudioCaptureClient> capture;
+        check_hr(client->GetService(IID_PPV_ARGS(&capture)), "Open the capture stream");
+        check_hr(client->Start(), "Start capturing");
+        s.client = client;
+        s.capture = capture;
+        s.resampler = std::make_unique<Resampler>(s.format.rate, conversation_rate);
+        s.error.clear();
+        ++s.opens;
+        log(std::string("conversation: ") + s.name + " from " + (s.device_name.empty() ? utf8(s.device_id) : utf8(s.device_name)) + ", " +
+            std::to_string(s.format.rate) + " Hz, " + std::to_string(s.format.channels) + " ch, " + sample_type_name(s.format.type));
+    }
+    bool try_open(IMMDeviceEnumerator* devices, Source& s, double at) {
+        try { open(devices, s); return true; }
+        catch (const std::exception& e) {
+            close(s);
+            if (s.error != e.what()) log(std::string("conversation: ") + s.name + " unavailable: " + e.what());
+            s.error = e.what();
+            s.retry_at = at + 2;
+            return false;
+        }
+    }
+    void deliver(int index, const float* samples, std::size_t count, double at) {
+        auto& s = sources[index];
+        const auto plan = s.aligner.packet(count, at);
+        mix.silence(index, plan.silence);
+        if (plan.drop < count) mix.push(index, samples + plan.drop, count - plan.drop);
+        s.silence += plan.silence;
+        s.dropped += plan.drop;
+        for (std::size_t i = plan.drop; i < count; ++i) s.peak = std::max(s.peak, std::abs(samples[i]));
+    }
+    void drain(int index, double current) {
+        auto& s = sources[index];
+        if (!s.capture) return;
+        for (;;) {
+            UINT32 next = 0;
+            HRESULT hr = s.capture->GetNextPacketSize(&next);
+            if (SUCCEEDED(hr) && !next) return;
+            BYTE* data = nullptr;
+            UINT32 frames = 0;
+            DWORD flags = 0;
+            UINT64 position = 0, stamp = 0;
+            if (SUCCEEDED(hr)) hr = s.capture->GetBuffer(&data, &frames, &flags, &position, &stamp);
+            if (FAILED(hr)) {
+                // Unplugged, disabled, or taken over in exclusive mode: try again shortly.
+                std::ostringstream text;
+                text << "capture stopped (HRESULT 0x" << std::hex << static_cast<unsigned long>(hr) << ")";
+                log(std::string("conversation: ") + s.name + " " + text.str());
+                s.error = text.str();
+                close(s);
+                s.retry_at = current + 1;
+                return;
+            }
+            s.mono.clear();
+            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) s.mono.assign(frames, 0.f);
+            else to_mono(data, frames, s.format, s.mono);
+            s.capture->ReleaseBuffer(frames);
+            double at = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || !stamp ? NAN : static_cast<double>(static_cast<long long>(stamp) - started) / 1e7;
+            // A timestamp seconds away from now is a driver's mistake, not a gap.
+            // Loopback packets carry the time they are played, ahead of now by the output's
+            // latency (about 0.15 s over Bluetooth). They are placed there: when they were heard.
+            if (std::isfinite(at) && std::abs(at - current) > 5) at = NAN;
+            if (std::isfinite(at)) s.lead = at - current;
+            else ++s.untimed;
+            s.resampled.clear();
+            s.resampler->process(s.mono.data(), s.mono.size(), s.resampled);
+            ++s.packets;
+            s.captured += frames;
+            deliver(index, s.resampled.data(), s.resampled.size(), at);
+        }
+    }
+    void publish() {
+        Json result = Json::array();
+        for (const auto& s : sources) {
+            Json row = {{"source", s.name}, {"device", utf8(s.device_name)}, {"open", static_cast<bool>(s.capture)}, {"opens", s.opens},
+                        {"packets", s.packets}, {"captured_seconds", s.format.rate ? double(s.captured) / s.format.rate : 0.0},
+                        {"silence_filled_seconds", double(s.silence) / conversation_rate}, {"dropped_seconds", double(s.dropped) / conversation_rate},
+                        {"peak", s.peak}, {"untimed_packets", s.untimed}, {"timestamp_lead_seconds", s.lead}};
+            if (s.format.rate) row["format"] = std::to_string(s.format.rate) + " Hz, " + std::to_string(s.format.channels) + " ch, " + sample_type_name(s.format.type);
+            if (!s.error.empty()) row["error"] = s.error;
+            result.push_back(std::move(row));
+        }
+        std::lock_guard lock(mutex);
+        published = {{"sources", result}, {"samples", wav.samples()}, {"seconds", double(wav.samples()) / conversation_rate}};
+    }
+    void run(std::promise<void> opened) noexcept {
+        bool announced = false;
+        try {
+            ComApartment com;
+            ComPtr<IMMDeviceEnumerator> devices;
+            check_hr(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)), "Open the audio devices");
+            const bool microphone = try_open(devices.Get(), sources[0], 0), computer = try_open(devices.Get(), sources[1], 0);
+            if (!microphone && !computer) throw std::runtime_error("Neither the microphone nor the computer's sound can be recorded: " + sources[1].error);
+            {
+                std::lock_guard lock(mutex);
+                if (!microphone) warning = "Microphone unavailable (" + sources[0].error + "): recording the computer's sound only";
+                if (!computer) warning = "Computer sound unavailable (" + sources[1].error + "): recording the microphone only";
+            }
+            active = true;
+            announced = true;
+            opened.set_value();
+            double next_header = 2, next_check = 1, next_publish = 0;
+            while (!stopping.load()) {
+                const double current = now();
+                for (int i = 0; i < 2; ++i) if (!sources[i].capture && current >= sources[i].retry_at) try_open(devices.Get(), sources[i], current);
+                // Following the Windows default: a headset plugged in mid-call becomes the source.
+                if (current >= next_check) {
+                    next_check = current + 1;
+                    for (auto& s : sources) {
+                        if (!s.capture || !s.follows_default()) continue;
+                        ComPtr<IMMDevice> device;
+                        try { device = endpoint(devices.Get(), s); if (id_of(device.Get()) == s.device_id) continue; }
+                        catch (const std::exception&) { continue; }
+                        log(std::string("conversation: the default device for ") + s.name + " changed");
+                        try_open(devices.Get(), s, current);
+                    }
+                }
+                for (int i = 0; i < 2; ++i) drain(i, current);
+                for (int i = 0; i < 2; ++i) { auto n = sources[i].aligner.idle(current); mix.silence(i, n); sources[i].silence += n; }
+                if (auto out = mix.take(); !out.empty()) wav.write(out.data(), out.size());
+                if (current >= next_header) { wav.update_header(); next_header = current + 2; }
+                if (current >= next_publish) { publish(); next_publish = current + .5; }
+                Sleep(10);
+            }
+            const double end = now();
+            for (int i = 0; i < 2; ++i) {
+                drain(i, end);
+                auto& s = sources[i];
+                if (s.resampler) { s.resampled.clear(); s.resampler->flush(s.resampled); deliver(i, s.resampled.data(), s.resampled.size(), NAN); }
+                auto n = s.aligner.finish(end);
+                mix.silence(i, n);
+                s.silence += n;
+                close(s);
+            }
+            if (auto out = mix.take(true); !out.empty()) wav.write(out.data(), out.size());
+            wav.close();
+            publish();
+        } catch (const std::exception& e) {
+            for (auto& s : sources) close(s);
+            try { wav.close(); } catch (...) {}
+            {
+                std::lock_guard lock(mutex);
+                error = e.what();
+            }
+            log(std::string("conversation: ") + e.what());
+            if (!announced) opened.set_exception(std::current_exception());
+            else publish();
+        }
+        stopped_at = qpc_100ns();
+        active = false;
+    }
+};
+
+ConversationRecorder::ConversationRecorder() : impl_(std::make_unique<Impl>()) {
+    impl_->sources[0].name = "microphone";
+    impl_->sources[1].name = "computer sound";
+    impl_->sources[1].loopback = true;
+}
+ConversationRecorder::~ConversationRecorder() { stop(); }
+
+void ConversationRecorder::start(const Json& config, const fs::path& wav) {
+    std::lock_guard lifecycle(impl_->lifecycle);
+    if (impl_->worker.joinable()) throw std::runtime_error("A conversation is already being recorded");
+    // The microphone dictation uses: native_microphone, or the Windows default.
+    const auto selected = config.find("native_microphone");
+    if (selected != config.end() && !selected->is_null()) {
+        if (!selected->is_number_integer()) throw std::runtime_error("native_microphone must be an integer or null");
+        const int index = selected->get<int>();
+        if (index < 0 || static_cast<UINT>(index) >= waveInGetNumDevs())
+            throw std::runtime_error("Selected native microphone is unavailable; select another input in Settings");
+        impl_->sources[0].wave_id = static_cast<UINT>(index);
+    }
+    impl_->wav.open(wav);
+    impl_->started = qpc_100ns();
+    impl_->stopping = false;
+    std::promise<void> opened;
+    auto ready = opened.get_future();
+    impl_->worker = std::thread([this, opened = std::move(opened)]() mutable { impl_->run(std::move(opened)); });
+    try { ready.get(); }
+    catch (...) {
+        impl_->worker.join();
+        throw;
+    }
+}
+
+void ConversationRecorder::stop() {
+    std::lock_guard lifecycle(impl_->lifecycle);
+    if (!impl_->worker.joinable()) return;
+    impl_->stopping = true;
+    impl_->worker.join();
+}
+
+bool ConversationRecorder::running() const { return impl_->active; }
+double ConversationRecorder::seconds() const {
+    if (!impl_->started) return 0;
+    const long long end = impl_->active ? qpc_100ns() : impl_->stopped_at.load();
+    return end > impl_->started ? static_cast<double>(end - impl_->started) / 1e7 : 0;
+}
+std::string ConversationRecorder::error() const { std::lock_guard lock(impl_->mutex); return impl_->error; }
+std::string ConversationRecorder::warning() const { std::lock_guard lock(impl_->mutex); return impl_->warning; }
+Json ConversationRecorder::stats() const { std::lock_guard lock(impl_->mutex); return impl_->published; }
 
 std::vector<float> decode_audio(const fs::path& file) {
     if (!fs::is_regular_file(file)) throw std::runtime_error("Audio file does not exist");

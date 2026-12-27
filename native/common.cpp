@@ -79,12 +79,12 @@ static Json defaults() { return {
     {"vad_filter",true},{"beam_size",5},{"api_host","127.0.0.1"},{"api_port",7777},
     {"microphone",nullptr},{"sample_rate",16000},{"channels",1},{"input_normalize_peak",0.35},{"input_max_gain",25.0},
     {"history_enabled",false},{"history_keep","7d"},{"performance_tracking",true},
-    {"eval_recording",false},{"eval_keep",50},
+    {"eval_recording",false},{"eval_keep",50},{"conversation_max_minutes",180},{"conversation_keep_audio",false},
     {"update_check_enabled",true},{"update_repository","iFrosta/localSTT"},{"update_check_interval_hours",24.0},{"ollama_base_url","http://127.0.0.1:11434"},{"ollama_model",nullptr},
     {"preferred_ollama_cleanup_models",{"qwen3:4b-instruct","qwen3:4b","qwen3:1.7b","qwen2.5:7b-instruct","qwen2.5:3b-instruct"}},
     {"ollama_timeout_seconds",20.0},{"paste_restore_delay_seconds",0.8},{"copy_to_clipboard",false},
     {"live_dictation",false},{"delivery_method","typewrite"},{"typewrite_interval_seconds",0.001},
-    {"hotkey_dictation","ctrl+win"},{"hotkey_cleanup","ctrl+shift+win"},{"hotkey_command","ctrl+alt+win"},{"hotkey_cancel","esc"},
+    {"hotkey_dictation","ctrl+win"},{"hotkey_cleanup","ctrl+shift+win"},{"hotkey_command","ctrl+alt+win"},{"hotkey_cancel","esc"},{"hotkey_conversation","ctrl+alt+shift+r"},
     {"hotkey_tap_seconds",0.45},{"hotkey_mode_grace_seconds",0.2},{"cancel_on_escape",true},{"commands_enabled",true},
     {"command_auto_stop",true},{"command_poll_seconds",0.9},{"command_min_audio_seconds",0.7},
     {"command_listen_timeout_seconds",15.0},{"command_silence_timeout_seconds",2.5},
@@ -102,13 +102,14 @@ static void validate(const Json& j) {
     }
     if(!j["microphone"].is_null() && (!j["microphone"].is_number_integer()||j["microphone"].get<int>()<0)) throw std::runtime_error("Invalid microphone");
     if(!j["native_microphone"].is_null() && (!j["native_microphone"].is_number_integer()||j["native_microphone"].get<int>()<0)) throw std::runtime_error("Invalid native microphone");
-    for(const char* key:{"api_port","beam_size","sample_rate","channels","eval_keep"})if(!j[key].is_number_integer())throw std::runtime_error(std::string("Expected integer: ")+key);
+    for(const char* key:{"api_port","beam_size","sample_rate","channels","eval_keep","conversation_max_minutes"})if(!j[key].is_number_integer())throw std::runtime_error(std::string("Expected integer: ")+key);
     if(!j["ollama_model"].is_null()&&!j["ollama_model"].is_string()) throw std::runtime_error("Invalid Ollama model");
     for(const char* key:{"allowed_models","allowed_languages","preferred_ollama_cleanup_models"}) for(const auto& v:j[key]) if(!v.is_string()) throw std::runtime_error("Expected string list");
     if(j["update_check_interval_hours"].get<double>()<0) throw std::runtime_error("Out of range: update_check_interval_hours");
     if(j["api_port"].get<int>()<1||j["api_port"].get<int>()>65535) throw std::runtime_error("Port must be 1..65535");
     if(j["sample_rate"]!=16000||j["channels"]!=1) throw std::runtime_error("Native capture requires 16000 Hz mono");
     if(j["eval_keep"].get<int>()<1||j["eval_keep"].get<int>()>1000) throw std::runtime_error("eval_keep must be 1..1000");
+    if(j["conversation_max_minutes"].get<int>()<1||j["conversation_max_minutes"].get<int>()>720) throw std::runtime_error("conversation_max_minutes must be 1..720");
     if(j["beam_size"].get<int>()<1||j["beam_size"].get<int>()>20) throw std::runtime_error("Beam size must be 1..20");
     if(j["device"]!="cuda" && j["device"]!="cpu") throw std::runtime_error("Device must be cuda or cpu");
     if(j["native_backend"]!="ctranslate2"&&j["native_backend"]!="whisper.cpp")throw std::runtime_error("Unknown native recognition backend");
