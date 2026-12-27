@@ -51,7 +51,9 @@ original implementation. Audio tests include Unicode filenames and malformed inp
 conversion, resampling, silence filled into gaps so the computer's sound and the
 microphone stay aligned, the stereo WAV it streams to, cut points, and the dialogue made
 of the two transcripts: segments from word times, echo removal, merging and both output
-formats.
+formats. The `diarization` test covers telling the other participants apart, without the
+models: merging alike voices, folding clusters with little speech, numbering, mapping turns
+onto sentences, sentence votes and the labels.
 
 The optional `test_localstt_ct2` target verifies real GPU decoding, word alignment,
 silence, in-flight cancellation and reuse. `tests/Test-Ct2.ps1` runs it with the
@@ -68,7 +70,9 @@ transcription through the compatible HTTP API:
 `localstt-cli.exe --record-conversation SECONDS` records the computer's sound and the
 microphone through the real devices and reports each source's format, packets, filled
 silence and peak level; `--transcribe-conversation WAV` decodes such a file as the tray
-does after a conversation. Neither needs the tray app, so both run beside it.
+does after a conversation (`--segments` adds every sentence with its speaker,
+`--remote-speakers` overrides that setting). Neither needs the tray app, so both run
+beside it.
 
 The test must target a running native server, not the previous Python service.
 Use a second port and `--state-dir` when testing alongside the old application.

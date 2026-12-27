@@ -59,9 +59,13 @@ foreach ($file in Get-ChildItem -LiteralPath (Join-Path $nativeRoot 'runtime/Rel
 foreach ($file in Get-ChildItem -LiteralPath (Join-Path $nativeRoot 'runtime-ct2') -Filter '*.dll' -File) {
     Copy-Changed $file (Join-Path $installDirectory $file.Name)
 }
+# Speaker diarization runs on the CPU and is loaded only when a conversation is transcribed.
+foreach ($file in Get-ChildItem -LiteralPath (Join-Path $nativeRoot 'runtime-diarization') -Filter '*.dll' -File) {
+    Copy-Changed $file (Join-Path $installDirectory $file.Name)
+}
 $modelsRoot = Join-Path $nativeRoot 'models'
 foreach ($file in Get-ChildItem -LiteralPath $modelsRoot -File -Recurse) {
-    if ($file.Extension -in @('.bin', '.json', '.txt')) {
+    if ($file.Extension -in @('.bin', '.json', '.txt', '.onnx')) {
         $relative = $file.FullName.Substring($modelsRoot.Length + 1)
         Copy-Changed $file (Join-Path $installDirectory ('models/' + $relative))
     }

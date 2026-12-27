@@ -6,6 +6,7 @@
 #include "hotkeys.hpp"
 #include "updates.hpp"
 #include "evaluation.hpp"
+#include "diarization.hpp"
 #include "vendor/httplib.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -117,9 +118,10 @@ LongTranscript transcribe_long(Service& service,const fs::path& wav,const Json& 
 }
 // A conversation recording to text. A stereo recording (left the microphone, right the computer)
 // with speaker labels on is transcribed track by track and merged into a dialogue; the
-// microphone's echo of the other side is dropped. Otherwise both are transcribed together, as
-// one block. A failed track does not lose the other: its error is returned in `partial`.
-struct ConversationText{std::wstring saved,pasted;int pieces=0;double processing=0;size_t turns=0,echoes=0;std::string partial;Json tracks=Json::array();};
+// microphone's echo of the other side is dropped and the other side's voices are told apart.
+// Otherwise both are transcribed together, as one block. A failed track does not lose the
+// other: its error is returned in `partial`.
+struct ConversationText{std::wstring saved,pasted;int pieces=0;double processing=0;size_t turns=0,echoes=0;std::string partial;Json tracks=Json::array();int remote_speakers=1;std::string diarization;double diarization_seconds=0,diarization_cpu_seconds=0,remote_speech_seconds=0;};
 ConversationText transcribe_conversation_file(Service& service,const fs::path& wav,const Json& cfg,std::atomic<bool>* cancel,std::atomic<int>* done=nullptr,std::atomic<int>* total=nullptr,double piece_seconds=300){
     const auto shape=wav_shape(wav);ConversationText out;
     if(!cfg.value("conversation_speaker_labels",true)||shape.channels!=2){
@@ -134,13 +136,35 @@ ConversationText transcribe_conversation_file(Service& service,const fs::path& w
     // Echo needs both levels over a span; read from the file only for segments that need it.
     TrackLevels levels=[&](double from,double to){const auto first=static_cast<unsigned long long>(std::max(0.0,from)*conversation_rate);const auto count=static_cast<size_t>(std::max(0.0,to-from)*conversation_rate);
         auto rms=[&](int channel){auto x=read_wav(wav,first,count,channel);double sum=0;for(float v:x)sum+=double(v)*v;return x.empty()?0.0:std::sqrt(sum/x.size());};return std::pair{rms(0),rms(1)};};
-    for(int i=0;i<2;++i){Json rows=Json::array();for(const auto& g:tracks[i].segments)rows.push_back({{"start",g.start},{"end",g.end},{"text",utf8(g.text)}});out.tracks.push_back({{"track",names[i]},{"segments",rows},{"text",utf8(tracks[i].text)}});}
+    // The other side, told apart by voice. Only where it speaks is diarized, joined into one
+    // shorter signal; without the diarizer, or when it fails, the other side is one speaker.
+    const int wanted=remote_speakers_setting(cfg.value("conversation_remote_speakers",std::string("auto")));
+    if(wanted==1)out.diarization="off";
+    else if(errors[1].empty()&&!tracks[1].segments.empty())try{
+        const auto map=speech_regions(tracks[1].segments,double(shape.frames)/conversation_rate);
+        std::vector<float> joined(static_cast<size_t>(map.joined_length()*conversation_rate)+1,0.f);
+        for(const auto& p:map.pieces){const auto at=std::min(joined.size(),static_cast<size_t>(p.joined*conversation_rate));auto x=read_wav(wav,static_cast<unsigned long long>(p.source*conversation_rate),static_cast<size_t>(p.length*conversation_rate),1);std::copy_n(x.begin(),std::min(x.size(),joined.size()-at),joined.begin()+static_cast<std::ptrdiff_t>(at));}
+        std::vector<std::pair<double,double>> sentences;for(const auto& g:tracks[1].segments)sentences.push_back({map.to_joined(g.start),map.to_joined(g.end)});
+        const auto d=diarize(joined,wanted,executable_dir(),sentences,cancel);
+        // By overlap with the diarizer's turns, then by each sentence's own sound where it is
+        // clearly another of the voices.
+        assign_speakers(tracks[1].segments,map.to_source(d.turns),1);
+        for(size_t i=0;i<d.votes.size()&&i<tracks[1].segments.size();++i)if(d.votes[i]>=0)tracks[1].segments[i].speaker=1+d.votes[i];
+        out.remote_speakers=std::max(1,d.speakers);out.diarization_seconds=d.seconds;out.diarization_cpu_seconds=d.cpu_seconds;out.remote_speech_seconds=map.joined_length();
+        out.diarization=wanted?"fixed at "+std::to_string(wanted):"auto: found "+std::to_string(d.found)+", kept "+std::to_string(out.remote_speakers);
+        log("conversation: other participants "+out.diarization+" ("+std::to_string(map.joined_length())+" s of speech in "+std::to_string(d.seconds)+" s)");
+    }catch(const std::exception&e){
+        out.remote_speakers=1;for(auto& g:tracks[1].segments)g.speaker=1;out.diarization=std::string("not used: ")+e.what();
+        log("conversation: speakers on the computer's side not told apart: "+std::string(e.what()));
+    }
+    if(cancel&&*cancel)return out;
+    for(int i=0;i<2;++i){Json rows=Json::array();for(const auto& g:tracks[i].segments)rows.push_back({{"start",g.start},{"end",g.end},{"speaker",g.speaker},{"text",utf8(g.text)}});out.tracks.push_back({{"track",names[i]},{"segments",rows},{"text",utf8(tracks[i].text)}});}
     auto mine=drop_echo(tracks[0].segments,tracks[1].segments,levels,&out.echoes);
     auto turns=merge_dialogue(std::move(mine),tracks[1].segments);
     for(auto& turn:turns)turn.text=normalize_ellipses(service.engine.correct(turn.text));
     std::erase_if(turns,[](const Segment& t){return trim(t.text).empty();});
     auto label=[&](const char* key,const wchar_t* fallback){auto text=trim(wide(cfg.value(key,std::string())));return text.empty()?std::wstring(fallback):text;};
-    const std::vector<std::wstring> labels={label("conversation_label_me",L"Я"),label("conversation_label_other",L"Собеседник")};
+    const auto labels=speaker_labels(label("conversation_label_me",L"Я"),label("conversation_label_other",L"Собеседник"),out.remote_speakers);
     out.saved=format_dialogue(turns,labels,true);out.pasted=format_dialogue(turns,labels,false);out.turns=turns.size();
     out.pieces=tracks[0].pieces+tracks[1].pieces;out.processing=tracks[0].processing+tracks[1].processing;
     if(out.echoes)log("conversation: dropped "+std::to_string(out.echoes)+" microphone segments that repeated the other side");
@@ -448,7 +472,7 @@ public:
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}
 int entry(int argc,wchar_t** argv){
     std::map<std::wstring,std::wstring> options;for(int i=1;i<argc;++i){std::wstring key=argv[i];if(!key.starts_with(L"--"))throw std::runtime_error("Unknown argument");options[key]=(i+1<argc&&!std::wstring(argv[i+1]).starts_with(L"--"))?argv[++i]:L"";}
-    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--record-conversation SECONDS [--output WAV]  (computer sound + microphone, no model)\n--transcribe-conversation WAV [--piece-seconds N] [--segments]  (as the tray does after a conversation)\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --live-model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
+    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--record-conversation SECONDS [--output WAV]  (computer sound + microphone, no model)\n--transcribe-conversation WAV [--piece-seconds N] [--segments] [--remote-speakers auto|1|2|3|4]  (as the tray does after a conversation)\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --live-model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
     if(options.contains(L"--version")){std::cout<<"LocalSTT "<<version<<" (native, CTranslate2 4.8.2; no Python)\n";return 0;}
     fs::path state=options.contains(L"--state-dir")?fs::path(options[L"--state-dir"]):default_state();
     fs::path root=options.contains(L"--root")?fs::path(options[L"--root"]):executable_dir();fs::create_directories(state);set_log_dir(state/L"logs");Config cfg(state,root);
@@ -516,8 +540,9 @@ int entry(int argc,wchar_t** argv){
             // A conversation WAV transcribed exactly as the tray does after a recording, without
             // pasting or saving anything. --piece-seconds shortens the pieces to test the cuts.
             const auto began=std::chrono::steady_clock::now();const double piece=options.contains(L"--piece-seconds")?std::stod(options[L"--piece-seconds"]):300;
-            auto r=transcribe_conversation_file(s,fs::path(options[L"--transcribe-conversation"]),cfg.snapshot(),nullptr,nullptr,nullptr,piece);
-            Json report={{"saved",utf8(r.saved)},{"pasted",utf8(r.pasted)},{"turns",r.turns},{"echoes_dropped",r.echoes},{"pieces",r.pieces},{"processing_seconds",r.processing},{"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()}};
+            auto settings=cfg.snapshot();if(options.contains(L"--remote-speakers"))settings["conversation_remote_speakers"]=utf8(options[L"--remote-speakers"]);
+            auto r=transcribe_conversation_file(s,fs::path(options[L"--transcribe-conversation"]),settings,nullptr,nullptr,nullptr,piece);
+            Json report={{"saved",utf8(r.saved)},{"pasted",utf8(r.pasted)},{"turns",r.turns},{"echoes_dropped",r.echoes},{"pieces",r.pieces},{"processing_seconds",r.processing},{"remote_speakers",r.remote_speakers},{"diarization",r.diarization},{"diarization_seconds",r.diarization_seconds},{"diarization_cpu_seconds",r.diarization_cpu_seconds},{"remote_speech_seconds",r.remote_speech_seconds},{"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()}};
             if(!r.partial.empty())report["partial"]=r.partial;if(options.contains(L"--segments"))report["tracks"]=r.tracks;std::cout<<report.dump(2)<<'\n';return 0;
         }
         if(options.contains(L"--transcribe")){auto r=s.transcribe(decode_audio(options[L"--transcribe"]));if(options.contains(L"--cleanup")){r.hypothesis.text=wide(s.cleanup(r.json.value("text","")));r.finalize_text();}auto text=r.json.dump(2);if(options.contains(L"--output")){std::ofstream f(fs::path(options[L"--output"]),std::ios::binary);f<<text;if(!f)throw std::runtime_error("Cannot write output");}std::cout<<text<<'\n';return 0;}

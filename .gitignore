@@ -53,6 +53,7 @@ native-install/
 native/downloads/
 native/runtime/
 native/runtime-ct2/
+native/runtime-diarization/
 native/models/
 native/vendor/
 native/test-state/

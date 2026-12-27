@@ -244,7 +244,7 @@ restart; everything else applies on save.
 | Page | Holds |
 | --- | --- |
 | **General** | Model, compute type, language, beam size, voice activity filter, update check, start with Windows, the version |
-| **Audio** | Microphone, sample rate, input normalisation; for conversations the longest recording, whether its audio is kept, speaker labels and their names |
+| **Audio** | Microphone, sample rate, input normalisation; for conversations the longest recording, whether its audio is kept, speaker labels, their names and how many other participants |
 | **Hotkeys** | The five bindings, the tap threshold and the chord grace period |
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |
 | **Voice commands** | Every command with whether it works on this machine, and the timings |
@@ -402,10 +402,21 @@ moment is taken for that echo and dropped, but only a clear repeat is, so some o
 words may still show up under your name. If one track fails to transcribe, the other is
 still delivered and the recording is kept.
 
+Several people on the other side are told apart by voice: `Собеседник 1`, `Собеседник 2`,
+numbered as they first speak (`Settings → Audio → Other participants`). Auto guesses how
+many there are and leans to fewer, so two very alike voices may stay one, and a person who
+says only a few words is put with the voice they sound most like; with one person it is
+plain `Собеседник`. `1` never splits them; `2`–`4` force that many. Sentences shorter than
+about 1.5 s follow the turns around them and are the likeliest to land on the wrong person.
+This runs on the CPU (sherpa-onnx with pyannote segmentation 3.0 and a CAM++ voice model,
+about 3 s per minute of the other side's speech) and only on the computer's track. If it is
+missing or fails, the other side is one `Собеседник` and nothing else changes.
+
 `localstt-cli.exe --record-conversation 10` records 10 seconds into a WAV and reports what
 each source delivered, to check the devices without the tray app.
 `localstt-cli.exe --transcribe-conversation FILE --segments` also shows each track's
-segments with their times.
+segments with their times and speakers; `--remote-speakers auto|1|2|3|4` overrides the
+setting for that run.
 
 The chord is changed in `Settings → Hotkeys` (`hotkey_conversation`). Windows has no
 shortcut on `Ctrl+Alt+Shift+R`, and its R is kept from the focused window. It cannot share
@@ -797,6 +808,7 @@ Fetched by `native\setup.ps1`, pinned by version and SHA-256 in
 | Silero VAD | The voice activity filter |
 | whisper.cpp | The optional second backend (`Settings → Advanced`) |
 | nlohmann/json, cpp-httplib | `config.json` and the other files; the HTTP API and Ollama |
+| sherpa-onnx 2.0.4 with ONNX Runtime, pyannote segmentation 3.0, 3D-Speaker CAM++ | Telling the other participants of a conversation apart (CPU, about 56 MB) |
 | MSVC runtime | Shipped next to the executables, so no redistributable is needed |
 
 Everything else is Windows itself: Media Foundation decodes audio files, `waveIn` records

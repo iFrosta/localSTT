@@ -922,5 +922,69 @@
                                                      ]
                                        }
                                    ]
-                    }
+                    },
+    "diarization":  {
+        "version": "2.0.4",
+        "header": {
+            "path": "vendor/sherpa-onnx/c-api.h",
+            "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/sherpa-onnx/c-api/c-api.h",
+            "sha256": "584FAB7E0A2E5EFC2655FCF181F5949BF2FB506FBEC0994C042CDF57B3ED277B"
+        },
+        "archive": {
+            "path": "downloads/sherpa-onnx-win-x64-shared.tar.bz2",
+            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts-lib.tar.bz2",
+            "sha256": "EF80BEB418FA56D12C5863397848DE3B3DD4FAC1E61B7F8DC682174F1EA30AE4"
+        },
+        "runtime": [
+            {
+                "path": "runtime-diarization/sherpa-onnx-c-api.dll",
+                "entry": "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts-lib/lib/sherpa-onnx-c-api.dll",
+                "sha256": "EA2B0A61D57160B737360D27431921C5B306BEB42215684FFE4494C9AEE07E72"
+            },
+            {
+                "path": "runtime-diarization/onnxruntime.dll",
+                "entry": "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts-lib/lib/onnxruntime.dll",
+                "sha256": "422D776AB0E3218260F7F628FCB84606AAA5C21116F720C8619A6DA5E0B2E0F9"
+            }
+        ],
+        "segmentation_archive": {
+            "path": "downloads/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+            "sha256": "24615EE884C897D9D2BA09BB4D30DA6BB1B15E685065962DB5B02E76E4996488"
+        },
+        "segmentation": [
+            {
+                "path": "models/diarization/pyannote-segmentation-3.0.onnx",
+                "entry": "sherpa-onnx-pyannote-segmentation-3-0/model.onnx",
+                "sha256": "220AD67CA923BEF2FA91F2390C786097BF305BCEB5E261D4AF67B38E938E1079"
+            },
+            {
+                "path": "licenses/pyannote-segmentation-3.0-MIT.txt",
+                "entry": "sherpa-onnx-pyannote-segmentation-3-0/LICENSE",
+                "sha256": "14D7016AD68E7394D6E6B78D96CC2AE431C905287B89674CFDF021E79E62B8BA"
+            }
+        ],
+        "embedding": {
+            "path": "models/diarization/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+            "sha256": "53CAB20BA8F2EB2F6E2D89ECC18E88EF3222169B61B4419CBC13666744A4574B"
+        },
+        "licenses": [
+            {
+                "path": "licenses/sherpa-onnx-Apache-2.0.txt",
+                "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/LICENSE",
+                "sha256": "CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30"
+            },
+            {
+                "path": "licenses/onnxruntime-MIT.txt",
+                "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/LICENSE",
+                "sha256": "2F07C72751AED99790B8A4869CF2311DF85A860B22DED05FA22803587A48922C"
+            },
+            {
+                "path": "licenses/3D-Speaker-Apache-2.0.txt",
+                "url": "https://raw.githubusercontent.com/modelscope/3D-Speaker/065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE",
+                "sha256": "C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4"
+            }
+        ]
+    }
 }

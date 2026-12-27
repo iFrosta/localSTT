@@ -63,6 +63,34 @@ if (-not $runtimeValid) {
 }
 Get-Dependency $manifest.vad
 
+# Speaker diarization of conversations (sherpa-onnx on the CPU). The DLLs and the segmentation
+# model are taken out of pinned archives by name, each checked; tar.exe ships with Windows.
+$diarization = $manifest.diarization
+Get-Dependency $diarization.header
+Get-Dependency $diarization.embedding
+foreach ($item in $diarization.licenses) { Get-Dependency $item }
+function Expand-Checked($Archive, $Items) {
+    $missing = @($Items | Where-Object { -not (Test-Hash (Native-Path $_.path) $_.sha256) })
+    if (-not $missing.Count) { return }
+    Get-Dependency $Archive
+    $scratch = Native-Path ($Archive.path + '.extract')
+    if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+    try {
+        & (Join-Path $env:SystemRoot 'System32\tar.exe') -xjf (Native-Path $Archive.path) -C $scratch @($missing | ForEach-Object { $_.entry })
+        if ($LASTEXITCODE -ne 0) { throw "Could not extract $($Archive.path)" }
+        foreach ($item in $missing) {
+            $extracted = Join-Path $scratch $item.entry
+            if (-not (Test-Hash $extracted $item.sha256)) { throw "Extracted file checksum mismatch: $($item.entry)" }
+            $destination = Native-Path $item.path
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+            Move-Item -LiteralPath $extracted -Destination $destination -Force
+        }
+    } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Expand-Checked $diarization.archive $diarization.runtime
+Expand-Checked $diarization.segmentation_archive $diarization.segmentation
+
 # The native CT2 library is taken from a pinned wheel as a ZIP archive. We extract
 # only explicitly checksummed native DLLs and notices; no pip or Python is run.
 $repositoryRoot = Split-Path -Parent $nativeRoot
