@@ -49,7 +49,9 @@ dictionary, cleanup prompt and the user-or-bundled lookup of editable files (the
 original implementation. Audio tests include Unicode filenames and malformed input. The
 `conversation` test covers conversation recording without a device: device format
 conversion, resampling, silence filled into gaps so the computer's sound and the
-microphone stay aligned, mixing, cut points and the WAV file it streams to.
+microphone stay aligned, the stereo WAV it streams to, cut points, and the dialogue made
+of the two transcripts: segments from word times, echo removal, merging and both output
+formats.
 
 The optional `test_localstt_ct2` target verifies real GPU decoding, word alignment,
 silence, in-flight cancellation and reuse. `tests/Test-Ct2.ps1` runs it with the

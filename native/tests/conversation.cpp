@@ -166,18 +166,18 @@ void mixing() {
     check(close_to(mix_sample(.3f, -.1f), .2, 1e-6) && mix_sample(0, 0) == 0, "Quiet sums pass unchanged");
     check(mix_sample(.9f, .9f) < 1 && mix_sample(.9f, .9f) > .9f && mix_sample(-.9f, -.9f) == -mix_sample(.9f, .9f), "Loud sums bend toward 1, symmetrically");
     check(mix_sample(1, 1) < 1.f && mix_sample(.6f, .6f) < mix_sample(.7f, .7f), "Never clips; still monotonic");
-    ConversationMix m;
+    ConversationTracks m;
     std::vector<float> mic(100, .1f), computer(60, .2f);
     m.push(0, mic.data(), mic.size());
     m.push(1, computer.data(), computer.size());
     auto out = m.take();
-    check(out.size() == 60 && close_to(out[0], .3, 1e-6), "Only what both sources delivered is mixed");
+    check(out.size() == 120 && close_to(out[0], .1, 1e-6) && close_to(out[1], .2, 1e-6), "Only what both sources delivered, interleaved");
     check(m.pending(0) == 40 && m.pending(1) == 0, "The rest waits");
     m.silence(1, 10);
     out = m.take();
-    check(out.size() == 10 && close_to(out[9], .1, 1e-6), "Silence lets the other source through");
+    check(out.size() == 20 && close_to(out[18], .1, 1e-6) && out[19] == 0, "Silence lets the other source through");
     out = m.take(true);
-    check(out.size() == 30 && m.pending(0) == 0, "At the end the shorter source is padded");
+    check(out.size() == 60 && m.pending(0) == 0 && out[59] == 0, "At the end the shorter source is padded");
 }
 
 // The whole capture path without a device: a microphone at 44.1 kHz 16-bit mono delivering
@@ -187,8 +187,8 @@ void pipeline() {
     struct Fake { StreamFormat format; Resampler resampler; StreamAligner aligner; };
     Fake mic{{44100, 1, 2, SampleType::pcm16}, Resampler(44100, 16000), StreamAligner()};
     Fake computer{{48000, 2, 4, SampleType::float32}, Resampler(48000, 16000), StreamAligner()};
-    ConversationMix mix;
-    std::vector<float> recorded;
+    ConversationTracks mix;
+    std::vector<float> stereo;
     auto feed = [&](int index, Fake& f, const void* data, std::size_t frames, double at) {
         std::vector<float> mono, out;
         to_mono(data, frames, f.format, mono);
@@ -208,13 +208,16 @@ void pipeline() {
         }
         for (auto* f : {&mic, &computer}) mix.silence(f == &mic ? 0 : 1, f->aligner.idle(now));
         auto out = mix.take();
-        recorded.insert(recorded.end(), out.begin(), out.end());
+        stereo.insert(stereo.end(), out.begin(), out.end());
     }
     mix.silence(0, mic.aligner.finish(4.0));
     mix.silence(1, computer.aligner.finish(4.0));
     auto out = mix.take(true);
-    recorded.insert(recorded.end(), out.begin(), out.end());
-    check(close_to(double(recorded.size()), 4.0 * 16000, 400), "The mix is as long as the recording");
+    stereo.insert(stereo.end(), out.begin(), out.end());
+    std::vector<float> recorded, voice;
+    for (std::size_t i = 0; i + 1 < stereo.size(); i += 2) { voice.push_back(stereo[i]); recorded.push_back(stereo[i + 1]); }
+    check(close_to(double(recorded.size()), 4.0 * 16000, 400), "Both tracks are as long as the recording");
+    check(rms(voice, 0, voice.size()) < .01, "The computer's sound stays out of the microphone track");
     auto loud = [&](double from, double to) { return rms(recorded, static_cast<std::size_t>(from * 16000), static_cast<std::size_t>(to * 16000)); };
     check(loud(.2, .95) < .01 && loud(1.55, 2.95) < .01 && loud(3.25, 3.9) < .01, "Silence where the computer played nothing");
     check(loud(1.05, 1.45) > .3 && loud(3.05, 3.15) > .3, "The computer's sound where it played");
@@ -263,24 +266,104 @@ void wav_files() {
         w.update_header();
         w.write(signal.data() + 10000, signal.size() - 10000);
         w.close();
-        check(w.samples() == signal.size(), "Samples counted");
+        check(w.frames() == signal.size(), "Samples counted");
     }
     check(fs::file_size(file) == 44 + signal.size() * 2, "Header and 16-bit samples");
-    check(wav_samples(file) == signal.size(), "Sample count read back");
+    check(wav_shape(file).frames == signal.size() && wav_shape(file).channels == 1, "Sample count read back");
     auto part = read_wav(file, 8000, 4000);
     check(part.size() == 4000 && close_to(part[123], signal[8123], 1.0 / 32000), "A range reads back");
     check(read_wav(file, signal.size() - 10, 100).size() == 10, "Reading past the end returns what is there");
     // A file left by a crash: samples beyond what the header says still count.
     { std::ofstream extra(file, std::ios::binary | std::ios::app); const char zeros[200]{}; extra.write(zeros, sizeof(zeros)); }
-    check(wav_samples(file) == signal.size() + 100, "Samples after a stale header are counted");
+    check(wav_shape(file).frames == signal.size() + 100, "Samples after a stale header are counted");
     // The generic decoder agrees that it is a valid WAV of that length.
     std::ifstream in(file, std::ios::binary);
     char riff[4];
     in.read(riff, 4);
     check(!std::memcmp(riff, "RIFF", 4), "RIFF header");
     bool threw = false;
-    try { wav_samples(root / L"missing.wav"); } catch (const std::exception&) { threw = true; }
+    try { wav_shape(root / L"missing.wav"); } catch (const std::exception&) { threw = true; }
     check(threw, "A missing file is an error");
+
+    // Stereo, as a conversation is recorded: left the microphone, right the computer.
+    const auto two = root / L"stereo.wav";
+    std::vector<float> interleaved;
+    for (std::size_t i = 0; i < 1600; ++i) { interleaved.push_back(.25f); interleaved.push_back(i < 800 ? -.5f : 0.f); }
+    { WavWriter w; w.open(two, 2); w.write(interleaved.data(), 1600); }
+    check(fs::file_size(two) == 44 + 1600 * 4 && wav_shape(two).channels == 2 && wav_shape(two).frames == 1600, "Stereo frames");
+    auto left = read_wav(two, 100, 10, 0), right = read_wav(two, 100, 10, 1), both = read_wav(two, 100, 10, -1);
+    check(left.size() == 10 && close_to(left[0], .25, 1e-4) && close_to(right[0], -.5, 1e-4) && close_to(both[0], -.25, 1e-4), "Each channel and the downmix read back");
+    check(close_to(read_wav(two, 900, 1, 1)[0], 0, 1e-6) && read_wav(two, 1590, 100, 0).size() == 10, "Ranges of a stereo file");
+    // An old mono recording reads the same for either channel.
+    check(close_to(read_wav(file, 8000, 1, 1)[0], read_wav(file, 8000, 1, -1)[0], 1e-9), "A mono file has one channel for all");
+}
+
+void dialogue() {
+    // Words to segments: a sentence end, or a pause of 0.8 s, starts a new one.
+    std::vector<Word> words = {{L" Привет,", .0, .4}, {L" как", .5, .7}, {L" дела?", .8, 1.1}, {L" Я", 1.5, 1.6}, {L" тут.", 1.7, 2.0},
+                               {L" Потом", 3.5, 3.9}, {L" ещё", 4.0, 4.2}};
+    auto segments = segments_from_words(words, 1, 60);
+    check(segments.size() == 3, "Three segments: " + std::to_string(segments.size()));
+    check(segments[0].text == L"Привет, как дела?" && close_to(segments[0].start, 60, 1e-9) && close_to(segments[0].end, 61.1, 1e-9) && segments[0].speaker == 1, "First segment, offset by the piece's start");
+    check(segments[1].text == L"Я тут." && segments[2].text == L"Потом ещё" && close_to(segments[2].start, 63.5, 1e-9), "Split after a sentence and after a pause");
+    std::vector<Word> run;
+    for (int i = 0; i < 40; ++i) run.push_back({i % 5 == 4 ? L" слово," : L" слово", i * 1.0, i * 1.0 + .7});
+    auto long_run = segments_from_words(run, 0, 0, .8, 10);
+    check(long_run.size() >= 3 && long_run[0].end - long_run[0].start >= 10, "A long run splits at a comma once it is long");
+    // The aligner's words touch; a sentence end still splits, a comma does not.
+    auto touching = segments_from_words({{L" Да.", 0, .5}, {L" Нет,", .5, 1}, {L" конечно!", 1, 1.6}, {L" Ладно", 1.6, 2}}, 0, 0);
+    check(touching.size() == 3 && touching[1].text == L"Нет, конечно!", "Touching words split at sentence ends only");
+    // A word that swallowed the silence before it starts where its letters allow.
+    auto swallowed = segments_from_words({{L" Как", 0, .3}, {L" дела", .3, .8}, {L" хорошо", .8, 9}}, 1, 0);
+    check(swallowed.size() == 2 && swallowed[1].text == L"хорошо" && close_to(swallowed[1].start, 9 - (.25 + .12 * 6), 1e-9), "A word cannot span a silence: " + std::to_string(swallowed.size()));
+    check(segments_from_words({}, 0, 0).empty() && segments_from_words({{L"  ", 0, 1}}, 0, 0).empty(), "No words, no segments");
+
+    // Similarity: case, ё and punctuation ignored; near spellings match; each word counts once.
+    check(close_to(text_similarity(L"Ну, ЕЩЁ раз.", L"ну еще раз"), 1, 1e-9), "Case, ё and punctuation do not matter");
+    check(close_to(text_similarity(L"привет привет", L"привет"), .5, 1e-9), "A reference word is used once");
+    check(text_similarity(L"конференция началась", L"конференцыя началась") == 1, "Small spelling differences match");
+    check(text_similarity(L"кот", L"кит") == 0, "Short words must match exactly");
+    check(text_similarity(L"", L"что-то") == 0 && word_count(L"  раз, два-три ") == 3, "Empty text; word count");
+
+    // Echo: a microphone segment repeating the overlapping remote words is dropped; the user's
+    // own words, or a repeat at another time, are kept.
+    std::vector<Segment> theirs = {{1, 10, 14, L"Давайте обсудим план на следующую неделю"}, {1, 30, 31, L"Да"}};
+    std::vector<Segment> mine = {{0, 10.2, 13.9, L"давайте обсудим план на следующую неделю"},   // echo
+                                 {0, 15, 17, L"Хорошо, я согласен с этим планом"},                // own speech
+                                 {0, 40, 43, L"давайте обсудим план на следующую неделю"},       // same words, later
+                                 {0, 30.1, 30.8, L"Да"},                                         // short, ambiguous
+                                 {0, 11, 13, L"план на неделю мне не нравится совсем"}};         // overlapping, own words
+    std::size_t dropped = 0;
+    auto kept = drop_echo(mine, theirs, {}, &dropped);
+    check(dropped == 1 && kept.size() == 4 && kept[0].text.starts_with(L"Хорошо"), "Only the clear echo is dropped without levels");
+    // With levels showing an echo (computer loud, microphone quieter), the short repeat goes
+    // too; with the microphone louder than the speakers, it is the user's own "Да" and stays.
+    auto echo_levels = [](double, double) { return std::pair{.02, .2}; };
+    auto own_levels = [](double, double) { return std::pair{.3, .1}; };
+    kept = drop_echo(mine, theirs, echo_levels, &dropped);
+    check(dropped == 2, "A short repeat with echo levels is dropped: " + std::to_string(dropped));
+    kept = drop_echo(mine, theirs, own_levels, &dropped);
+    check(dropped == 1, "A short repeat louder in the microphone is kept");
+    std::vector<Segment> partial = {{0, 10, 14, L"давайте обсудим план вообще другой"}}; // 3 of 5 words = 60 %
+    check(drop_echo(partial, theirs, {}, &dropped).size() == 1 && drop_echo(partial, theirs, echo_levels, &dropped).empty(), "A partial repeat needs the levels to be dropped");
+
+    // Merge: time order, one turn per run of one speaker.
+    std::vector<Segment> a = {{0, 0, 2, L"Привет."}, {0, 2.5, 3, L"Как ты?"}, {0, 20, 21, L"Пока."}};
+    std::vector<Segment> b = {{1, 4, 8, L"Нормально."}, {1, 9, 12, L"А ты?"}, {1, 3.0, 3.5, L""}};
+    auto turns = merge_dialogue(a, b);
+    check(turns.size() == 3 && turns[0].text == L"Привет. Как ты?" && turns[1].text == L"Нормально. А ты?" && turns[2].speaker == 0, "Turns in time order, same speaker joined");
+    check(close_to(turns[1].start, 4, 1e-9) && close_to(turns[1].end, 12, 1e-9), "A turn spans its segments");
+    std::vector<Segment> late = {{1, 5, 6, L"Второй"}}, early = {{0, 1, 2, L"Первый"}};
+    turns = merge_dialogue(late, early);
+    check(turns.size() == 2 && turns[0].text == L"Первый", "Ordered by time, not by track");
+
+    // Both output formats.
+    turns = merge_dialogue(a, b);
+    const std::vector<std::wstring> labels = {L"Я", L"Собеседник"};
+    check(format_dialogue(turns, labels, true) == L"[00:00] Я: Привет. Как ты?\r\n[00:04] Собеседник: Нормально. А ты?\r\n[00:20] Я: Пока.", "Saved file format");
+    check(format_dialogue(turns, labels, false) == L"Я: Привет. Как ты?\r\nСобеседник: Нормально. А ты?\r\nЯ: Пока.", "Pasted format");
+    check(format_dialogue({}, labels, true).empty(), "No turns, no text");
+    check(clock_label(0) == "00:00" && clock_label(247.6) == "04:07" && clock_label(3723) == "1:02:03", "Clock labels");
 }
 
 void names() {
@@ -298,6 +381,7 @@ int main() {
         alignment();
         mixing();
         pipeline();
+        dialogue();
         levels_and_cuts();
         wav_files();
         names();

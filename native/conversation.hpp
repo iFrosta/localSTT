@@ -1,5 +1,7 @@
 #pragma once
 #include "common.hpp"
+#include "live_dictation.hpp"
+#include <functional>
 #include <mmsystem.h>
 #include <mmreg.h>
 #include <cstdint>
@@ -7,9 +9,10 @@
 #include <ctime>
 #include <vector>
 
-// Conversation recording: the computer's sound and the microphone, captured side by side,
-// mixed into one 16 kHz mono track and streamed to a WAV file, then transcribed whole.
-// This header holds the parts that need no audio device, so they can be tested.
+// Conversation recording: the microphone and the computer's sound, captured side by side
+// on one timeline and streamed to a 16 kHz stereo WAV (left: microphone, right: computer),
+// then transcribed track by track and merged into a dialogue with speaker labels.
+// This header holds the parts that need no audio device or model, so they can be tested.
 namespace localstt {
 constexpr unsigned conversation_rate = 16000;
 
@@ -67,12 +70,13 @@ private:
     bool filled_ = false;
 };
 
-// One sample of the mix: the sum, passed through unchanged up to 0.8 and bent smoothly
+// One sample of a downmix: the sum, passed through unchanged up to 0.8 and bent smoothly
 // toward 1 above it, so two loud voices at once never clip hard.
 float mix_sample(float a, float b);
-// Two sources mixed as they arrive. take() returns the frames both have delivered; with
-// final set, the shorter source is padded with silence and everything is returned.
-class ConversationMix {
+// The two sources kept apart as they arrive. take() returns interleaved frames (source 0,
+// source 1) of what both have delivered; with final set, the shorter source is padded
+// with silence and everything is returned.
+class ConversationTracks {
 public:
     void push(int source, const float* samples, std::size_t count);
     void silence(int source, std::size_t count);
@@ -88,26 +92,61 @@ void normalize_peak(std::vector<float>& samples, double peak, double max_gain);
 // samples `from` and `to`, so a cut falls in a pause rather than inside a word.
 std::size_t quiet_cut(const float* samples, std::size_t count, std::size_t from, std::size_t to);
 
-// A 16 kHz mono 16-bit WAV written as the recording goes. The header is rewritten every
-// few seconds, so a file left behind by a crash still opens.
+// A 16 kHz 16-bit WAV, mono or stereo, written as the recording goes. The header is
+// rewritten every few seconds, so a file left behind by a crash still opens.
 class WavWriter {
 public:
     WavWriter() = default;
     ~WavWriter();
     WavWriter(const WavWriter&) = delete;
     WavWriter& operator=(const WavWriter&) = delete;
-    void open(const fs::path& path);
-    void write(const float* samples, std::size_t count);
+    void open(const fs::path& path, unsigned channels = 1);
+    // `frames` frames of interleaved samples.
+    void write(const float* interleaved, std::size_t frames);
     void update_header();
     void close();
-    unsigned long long samples() const { return samples_; }
+    unsigned long long frames() const { return frames_; }
 private:
     std::FILE* file_ = nullptr;
-    unsigned long long samples_ = 0;
+    unsigned channels_ = 1;
+    unsigned long long frames_ = 0;
 };
-// For files WavWriter wrote (16 kHz mono 16-bit PCM): how many samples, and a range of them.
-unsigned long long wav_samples(const fs::path& path);
-std::vector<float> read_wav(const fs::path& path, unsigned long long offset, std::size_t count);
+// For files WavWriter wrote (16 kHz 16-bit PCM, one or two channels).
+struct WavShape { unsigned channels = 0; unsigned long long frames = 0; };
+WavShape wav_shape(const fs::path& path);
+// A range of frames as mono: one channel (0 or 1; a mono file has only one), or with
+// channel -1 the downmix of both.
+std::vector<float> read_wav(const fs::path& path, unsigned long long offset, std::size_t count, int channel = -1);
+
+// A stretch of one speaker's speech, in seconds from the start of the recording.
+struct Segment { int speaker = 0; double start = 0, end = 0; std::wstring text; };
+// Words with times (the recogniser's word alignment, relative to the piece) to segments:
+// a new one after each sentence, after a pause of `pause` seconds, or at a comma once a
+// segment is `longest` seconds long. A word longer than its letters allow (the aligner
+// gives the silence before a word to the word) starts later. offset: where the piece began.
+std::vector<Segment> segments_from_words(const std::vector<Word>& words, int speaker, double offset, double pause = .8, double longest = 30);
+// The share of `text`'s words found in `reference`, each reference word used once; words of
+// four letters or more match with small spelling differences. Case, ё/е and punctuation
+// are ignored. 0 for an empty text.
+double text_similarity(std::wstring_view text, std::wstring_view reference);
+std::size_t word_count(std::wstring_view text);
+// RMS of the microphone and of the computer sound over a span of seconds.
+using TrackLevels = std::function<std::pair<double, double>(double start, double end)>;
+// Without headphones the microphone hears the speakers, so the other side's words come back
+// in the microphone's transcript. A microphone segment is dropped when it overlaps the other
+// side's speech and says the same words: three or more words and at least 75 % of them, or
+// at least 50 % when the levels show an echo (the computer sound loud, the microphone no
+// louder than it), or every word of a short one with that echo. Anything less is kept: a
+// repeated phrase is better than a lost one. dropped counts what was removed.
+std::vector<Segment> drop_echo(std::vector<Segment> mine, const std::vector<Segment>& theirs, const TrackLevels& levels = {}, std::size_t* dropped = nullptr);
+// Both speakers' segments in time order, consecutive segments of one speaker joined into a
+// single turn.
+std::vector<Segment> merge_dialogue(std::vector<Segment> first, const std::vector<Segment>& second);
+// One line per turn, "\r\n" between them: "[04:07] Label: text" with timestamps, else
+// "Label: text". labels[speaker] names each speaker.
+std::wstring format_dialogue(const std::vector<Segment>& turns, const std::vector<std::wstring>& labels, bool timestamps);
+// "04:07", or "1:02:03" from an hour on.
+std::string clock_label(double seconds);
 
 // "2026-12-27_14-05-09": the file name of a conversation, from the local time it began.
 std::string conversation_name(std::time_t when);

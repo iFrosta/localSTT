@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 
 namespace localstt {
@@ -22,7 +23,7 @@ struct File {
     ~File() { if (f) std::fclose(f); }
 };
 // Where the samples of a WavWriter file begin, after checking it is one.
-long long wav_data_offset(std::FILE* f) {
+long long wav_data_offset(std::FILE* f, unsigned* channels = nullptr) {
     unsigned char header[12];
     if (std::fread(header, 1, 12, f) != 12 || std::memcmp(header, "RIFF", 4) || std::memcmp(header + 8, "WAVE", 4))
         throw std::runtime_error("Not a WAV file");
@@ -34,10 +35,12 @@ long long wav_data_offset(std::FILE* f) {
         if (!std::memcmp(chunk, "fmt ", 4)) {
             unsigned char fmt[16];
             if (size < 16 || std::fread(fmt, 1, 16, f) != 16) throw std::runtime_error("WAV format chunk is damaged");
-            format_ok = get16(fmt) == WAVE_FORMAT_PCM && get16(fmt + 2) == 1 && get32(fmt + 4) == conversation_rate && get16(fmt + 14) == 16;
+            const unsigned count = get16(fmt + 2);
+            format_ok = get16(fmt) == WAVE_FORMAT_PCM && (count == 1 || count == 2) && get32(fmt + 4) == conversation_rate && get16(fmt + 14) == 16;
+            if (channels) *channels = count;
             if (_fseeki64(f, static_cast<long long>(size - 16 + (size & 1)), SEEK_CUR)) throw std::runtime_error("WAV file is damaged");
         } else if (!std::memcmp(chunk, "data", 4)) {
-            if (!format_ok) throw std::runtime_error("Expected a 16 kHz mono 16-bit WAV");
+            if (!format_ok) throw std::runtime_error("Expected a 16 kHz 16-bit WAV with one or two channels");
             return _ftelli64(f);
         } else if (_fseeki64(f, static_cast<long long>(size + (size & 1)), SEEK_CUR)) throw std::runtime_error("WAV file is damaged");
     }
@@ -190,20 +193,20 @@ float mix_sample(float a, float b) {
     return static_cast<float>(std::copysign(.8 + .2 * std::tanh((level - .8) / .2), sum));
 }
 
-void ConversationMix::push(int source, const float* samples, std::size_t count) {
+void ConversationTracks::push(int source, const float* samples, std::size_t count) {
     sources_[source].insert(sources_[source].end(), samples, samples + count);
 }
 
-void ConversationMix::silence(int source, std::size_t count) {
+void ConversationTracks::silence(int source, std::size_t count) {
     sources_[source].resize(sources_[source].size() + count, 0.f);
 }
 
-std::vector<float> ConversationMix::take(bool final) {
+std::vector<float> ConversationTracks::take(bool final) {
     auto& a = sources_[0];
     auto& b = sources_[1];
     const std::size_t count = final ? std::max(a.size(), b.size()) : std::min(a.size(), b.size());
-    std::vector<float> out(count);
-    for (std::size_t i = 0; i < count; ++i) out[i] = mix_sample(i < a.size() ? a[i] : 0.f, i < b.size() ? b[i] : 0.f);
+    std::vector<float> out(2 * count);
+    for (std::size_t i = 0; i < count; ++i) { out[2 * i] = i < a.size() ? a[i] : 0.f; out[2 * i + 1] = i < b.size() ? b[i] : 0.f; }
     a.erase(a.begin(), a.begin() + std::min(count, a.size()));
     b.erase(b.begin(), b.begin() + std::min(count, b.size()));
     return out;
@@ -235,39 +238,42 @@ std::size_t quiet_cut(const float* samples, std::size_t count, std::size_t from,
 
 WavWriter::~WavWriter() { try { close(); } catch (...) {} }
 
-void WavWriter::open(const fs::path& path) {
+void WavWriter::open(const fs::path& path, unsigned channels) {
     close();
+    if (channels != 1 && channels != 2) throw std::runtime_error("A recording has one or two channels");
     if (_wfopen_s(&file_, path.c_str(), L"wb") || !file_) { file_ = nullptr; throw std::runtime_error("Cannot create " + utf8(path.wstring())); }
-    samples_ = 0;
+    frames_ = 0;
+    channels_ = channels;
     unsigned char header[44]{};
     std::memcpy(header, "RIFF", 4);
     std::memcpy(header + 8, "WAVEfmt ", 8);
     put32(header + 16, 16);
     put16(header + 20, WAVE_FORMAT_PCM);
-    put16(header + 22, 1);
+    put16(header + 22, channels);
     put32(header + 24, conversation_rate);
-    put32(header + 28, conversation_rate * 2);
-    put16(header + 32, 2);
+    put32(header + 28, conversation_rate * 2 * channels);
+    put16(header + 32, 2 * channels);
     put16(header + 34, 16);
     std::memcpy(header + 36, "data", 4);
     if (std::fwrite(header, 1, 44, file_) != 44) throw std::runtime_error("Cannot write the recording");
     update_header();
 }
 
-void WavWriter::write(const float* samples, std::size_t count) {
+void WavWriter::write(const float* samples, std::size_t frames) {
     if (!file_) throw std::runtime_error("The recording file is not open");
+    const std::size_t count = frames * channels_;
     std::vector<std::int16_t> pcm(count);
     for (std::size_t i = 0; i < count; ++i) {
         const float value = std::isfinite(samples[i]) ? std::clamp(samples[i], -1.f, 1.f) : 0.f;
         pcm[i] = static_cast<std::int16_t>(std::lround(value * 32767.f));
     }
     if (std::fwrite(pcm.data(), sizeof(std::int16_t), count, file_) != count) throw std::runtime_error("Cannot write the recording; is the disk full?");
-    samples_ += count;
+    frames_ += frames;
 }
 
 void WavWriter::update_header() {
     if (!file_) return;
-    const unsigned long long bytes = std::min<unsigned long long>(samples_ * 2, 0xffffffffull - 36);
+    const unsigned long long bytes = std::min<unsigned long long>(frames_ * 2 * channels_, 0xffffffffull - 36);
     unsigned char size[4];
     put32(size, static_cast<unsigned long>(36 + bytes));
     bool ok = !_fseeki64(file_, 4, SEEK_SET) && std::fwrite(size, 1, 4, file_) == 4;
@@ -284,27 +290,191 @@ void WavWriter::close() {
     update_header();
 }
 
-unsigned long long wav_samples(const fs::path& path) {
+WavShape wav_shape(const fs::path& path) {
     File file(path);
     if (!file.f) throw std::runtime_error("Cannot open " + utf8(path.wstring()));
-    const long long offset = wav_data_offset(file.f);
+    WavShape shape;
+    const long long offset = wav_data_offset(file.f, &shape.channels);
     // The samples run to the end of the file. The header can lag behind them in a file a
     // crash left behind, so the file's size is what counts.
     if (_fseeki64(file.f, 0, SEEK_END)) throw std::runtime_error("WAV file is damaged");
     const long long end = _ftelli64(file.f);
-    return end > offset ? static_cast<unsigned long long>(end - offset) / 2 : 0;
+    shape.frames = end > offset ? static_cast<unsigned long long>(end - offset) / (2 * shape.channels) : 0;
+    return shape;
 }
 
-std::vector<float> read_wav(const fs::path& path, unsigned long long offset, std::size_t count) {
+std::vector<float> read_wav(const fs::path& path, unsigned long long offset, std::size_t count, int channel) {
     File file(path);
     if (!file.f) throw std::runtime_error("Cannot open " + utf8(path.wstring()));
-    const long long data = wav_data_offset(file.f);
-    if (_fseeki64(file.f, data + static_cast<long long>(offset * 2), SEEK_SET)) throw std::runtime_error("WAV file is damaged");
-    std::vector<std::int16_t> pcm(count);
-    pcm.resize(std::fread(pcm.data(), sizeof(std::int16_t), count, file.f));
-    std::vector<float> result(pcm.size());
-    for (std::size_t i = 0; i < pcm.size(); ++i) result[i] = pcm[i] / 32768.f;
+    unsigned channels = 1;
+    const long long data = wav_data_offset(file.f, &channels);
+    if (_fseeki64(file.f, data + static_cast<long long>(offset * 2 * channels), SEEK_SET)) throw std::runtime_error("WAV file is damaged");
+    std::vector<std::int16_t> pcm(count * channels);
+    pcm.resize(std::fread(pcm.data(), sizeof(std::int16_t), pcm.size(), file.f) / channels * channels);
+    std::vector<float> result(pcm.size() / channels);
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        if (channels == 1) result[i] = pcm[i] / 32768.f;
+        else if (channel == 0 || channel == 1) result[i] = pcm[2 * i + channel] / 32768.f;
+        else result[i] = mix_sample(pcm[2 * i] / 32768.f, pcm[2 * i + 1] / 32768.f);
+    }
     return result;
+}
+
+namespace {
+bool sentence_end(const std::wstring& word) {
+    auto end = word.find_last_not_of(L" \"')»”");
+    return end != std::wstring::npos && (word[end] == L'.' || word[end] == L'?' || word[end] == L'!' || word[end] == L'…');
+}
+bool clause_end(const std::wstring& word) {
+    auto end = word.find_last_not_of(L" \"')»”");
+    return end != std::wstring::npos && (sentence_end(word) || word[end] == L',' || word[end] == L';' || word[end] == L':');
+}
+// Lower case letters and digits, ё as е; everything else separates words.
+std::vector<std::wstring> words_of(std::wstring_view text) {
+    std::vector<std::wstring> words;
+    std::wstring current;
+    for (wchar_t c : text) {
+        if (IsCharAlphaNumericW(c)) {
+            wchar_t lower = c;
+            CharLowerBuffW(&lower, 1);
+            if (lower == L'ё') lower = L'е';
+            current += lower;
+        } else if (!current.empty()) { words.push_back(std::move(current)); current.clear(); }
+    }
+    if (!current.empty()) words.push_back(std::move(current));
+    return words;
+}
+std::size_t edit_distance(const std::wstring& a, const std::wstring& b) {
+    std::vector<std::size_t> row(b.size() + 1);
+    std::iota(row.begin(), row.end(), std::size_t(0));
+    for (std::size_t i = 1; i <= a.size(); ++i) {
+        std::size_t diagonal = row[0];
+        row[0] = i;
+        for (std::size_t j = 1; j <= b.size(); ++j) {
+            const std::size_t above = row[j];
+            row[j] = std::min({row[j] + 1, row[j - 1] + 1, diagonal + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diagonal = above;
+        }
+    }
+    return row[b.size()];
+}
+bool same_word(const std::wstring& a, const std::wstring& b) {
+    if (a == b) return true;
+    if (a.size() < 4 || b.size() < 4) return false;
+    return edit_distance(a, b) <= std::max<std::size_t>(1, std::min(a.size(), b.size()) / 4);
+}
+}
+
+std::vector<Segment> segments_from_words(const std::vector<Word>& words, int speaker, double offset, double pause, double longest) {
+    std::vector<Segment> out;
+    std::optional<Word> previous;
+    for (auto word : words) {
+        const auto text = trim(word.text);
+        if (text.empty()) continue;
+        // After a silence the aligner starts the next word where the last one ended, so the
+        // silence becomes part of it. No word takes longer than its letters allow: the start
+        // moves up to the end minus that, and the silence becomes a pause again.
+        const double longest_word = .25 + .12 * static_cast<double>(word_count(text) ? text.size() : 1);
+        if (word.end - word.start > longest_word) word.start = word.end - longest_word;
+        bool split = !previous;
+        if (previous) {
+            const double gap = word.start - previous->end;
+            // The aligner's words touch (one ends where the next begins), so sentence ends,
+            // not pauses, are what usually separates segments.
+            split = gap >= pause || sentence_end(previous->text) ||
+                    (out.back().end - out.back().start >= longest && clause_end(previous->text));
+        }
+        if (split) out.push_back({speaker, offset + word.start, offset + word.end, text});
+        else { out.back().text += L' '; out.back().text += text; out.back().end = offset + word.end; }
+        previous = word;
+    }
+    return out;
+}
+
+std::size_t word_count(std::wstring_view text) { return words_of(text).size(); }
+
+double text_similarity(std::wstring_view text, std::wstring_view reference) {
+    const auto words = words_of(text);
+    auto pool = words_of(reference);
+    if (words.empty()) return 0;
+    std::vector<bool> used(pool.size(), false);
+    std::size_t matched = 0;
+    for (const auto& word : words) {
+        for (std::size_t i = 0; i < pool.size(); ++i) {
+            if (used[i] || !same_word(word, pool[i])) continue;
+            used[i] = true;
+            ++matched;
+            break;
+        }
+    }
+    return double(matched) / words.size();
+}
+
+std::vector<Segment> drop_echo(std::vector<Segment> mine, const std::vector<Segment>& theirs, const TrackLevels& levels, std::size_t* dropped) {
+    // The microphone hears the speakers a moment after they play; half a second either way.
+    constexpr double slack = .5;
+    std::vector<Segment> kept;
+    std::size_t removed = 0;
+    for (auto& segment : mine) {
+        std::wstring reference;
+        double overlap_start = INFINITY, overlap_end = -INFINITY;
+        for (const auto& other : theirs) {
+            if (other.end < segment.start - slack || other.start > segment.end + slack) continue;
+            reference += other.text + L' ';
+            overlap_start = std::min(overlap_start, std::max(segment.start, other.start));
+            overlap_end = std::max(overlap_end, std::min(segment.end, other.end));
+        }
+        bool echo = false;
+        if (!reference.empty()) {
+            const double similarity = text_similarity(segment.text, reference);
+            const auto words = word_count(segment.text);
+            bool echo_levels = false;
+            if (levels && (similarity >= .5 || words < 3)) {
+                const double from = overlap_end > overlap_start ? overlap_start : segment.start, to = overlap_end > overlap_start ? overlap_end : segment.end;
+                const auto [microphone, computer] = levels(from, to);
+                echo_levels = computer >= .01 && microphone <= computer;
+            }
+            echo = words >= 3 ? similarity >= .75 || (similarity >= .5 && echo_levels) : similarity >= 1 && echo_levels;
+        }
+        if (echo) ++removed;
+        else kept.push_back(std::move(segment));
+    }
+    if (dropped) *dropped = removed;
+    return kept;
+}
+
+std::vector<Segment> merge_dialogue(std::vector<Segment> first, const std::vector<Segment>& second) {
+    first.insert(first.end(), second.begin(), second.end());
+    std::stable_sort(first.begin(), first.end(), [](const Segment& a, const Segment& b) { return a.start < b.start; });
+    std::vector<Segment> turns;
+    for (auto& segment : first) {
+        if (segment.text.empty()) continue;
+        if (!turns.empty() && turns.back().speaker == segment.speaker) {
+            turns.back().text += L' ';
+            turns.back().text += segment.text;
+            turns.back().end = std::max(turns.back().end, segment.end);
+        } else turns.push_back(std::move(segment));
+    }
+    return turns;
+}
+
+std::wstring format_dialogue(const std::vector<Segment>& turns, const std::vector<std::wstring>& labels, bool timestamps) {
+    std::wstring out;
+    for (const auto& turn : turns) {
+        if (!out.empty()) out += L"\r\n";
+        if (timestamps) out += L"[" + wide(clock_label(turn.start)) + L"] ";
+        out += turn.speaker >= 0 && static_cast<std::size_t>(turn.speaker) < labels.size() ? labels[turn.speaker] : L"?";
+        out += L": " + turn.text;
+    }
+    return out;
+}
+
+std::string clock_label(double seconds) {
+    const long long total = std::isfinite(seconds) && seconds > 0 ? static_cast<long long>(seconds) : 0;
+    char text[32];
+    if (total >= 3600) std::snprintf(text, sizeof(text), "%lld:%02lld:%02lld", total / 3600, total / 60 % 60, total % 60);
+    else std::snprintf(text, sizeof(text), "%02lld:%02lld", total / 60, total % 60);
+    return text;
 }
 
 std::string conversation_name(std::time_t when) {

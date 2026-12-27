@@ -40,8 +40,9 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// A conversation: what the default output device plays (WASAPI loopback) and the
-// microphone dictation uses, mixed into one 16 kHz mono track streamed to a WAV file.
+// A conversation: the microphone dictation uses and what the default output device plays
+// (WASAPI loopback), kept apart on one timeline in a 16 kHz stereo WAV: left the microphone,
+// right the computer.
 // Either source may be missing or come and go (a headset unplugged, the default output
 // changed): its part of the mix is silence until it is back. No driver or virtual device.
 class ConversationRecorder {

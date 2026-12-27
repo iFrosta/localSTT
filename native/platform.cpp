@@ -453,7 +453,7 @@ struct ConversationRecorder::Impl {
         bool follows_default() const { return loopback || !wave_id; }
     };
     Source sources[2]; // 0: microphone, 1: computer sound.
-    ConversationMix mix;
+    ConversationTracks mix; // Interleaved microphone, computer sound.
     WavWriter wav;
     std::thread worker;
     std::atomic<bool> stopping{false}, active{false};
@@ -587,7 +587,7 @@ struct ConversationRecorder::Impl {
             result.push_back(std::move(row));
         }
         std::lock_guard lock(mutex);
-        published = {{"sources", result}, {"samples", wav.samples()}, {"seconds", double(wav.samples()) / conversation_rate}};
+        published = {{"sources", result}, {"frames", wav.frames()}, {"channels", "left: microphone, right: computer sound"}, {"seconds", double(wav.frames()) / conversation_rate}};
     }
     void run(std::promise<void> opened) noexcept {
         bool announced = false;
@@ -623,7 +623,7 @@ struct ConversationRecorder::Impl {
                 }
                 for (int i = 0; i < 2; ++i) drain(i, current);
                 for (int i = 0; i < 2; ++i) { auto n = sources[i].aligner.idle(current); mix.silence(i, n); sources[i].silence += n; }
-                if (auto out = mix.take(); !out.empty()) wav.write(out.data(), out.size());
+                if (auto out = mix.take(); !out.empty()) wav.write(out.data(), out.size() / 2);
                 if (current >= next_header) { wav.update_header(); next_header = current + 2; }
                 if (current >= next_publish) { publish(); next_publish = current + .5; }
                 Sleep(10);
@@ -638,7 +638,7 @@ struct ConversationRecorder::Impl {
                 s.silence += n;
                 close(s);
             }
-            if (auto out = mix.take(true); !out.empty()) wav.write(out.data(), out.size());
+            if (auto out = mix.take(true); !out.empty()) wav.write(out.data(), out.size() / 2);
             wav.close();
             publish();
         } catch (const std::exception& e) {
@@ -676,7 +676,7 @@ void ConversationRecorder::start(const Json& config, const fs::path& wav) {
             throw std::runtime_error("Selected native microphone is unavailable; select another input in Settings");
         impl_->sources[0].wave_id = static_cast<UINT>(index);
     }
-    impl_->wav.open(wav);
+    impl_->wav.open(wav, 2);
     impl_->started = qpc_100ns();
     impl_->stopping = false;
     std::promise<void> opened;

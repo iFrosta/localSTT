@@ -244,7 +244,7 @@ restart; everything else applies on save.
 | Page | Holds |
 | --- | --- |
 | **General** | Model, compute type, language, beam size, voice activity filter, update check, start with Windows, the version |
-| **Audio** | Microphone, sample rate, input normalisation, the longest conversation recording and whether its audio is kept |
+| **Audio** | Microphone, sample rate, input normalisation; for conversations the longest recording, whether its audio is kept, speaker labels and their names |
 | **Hotkeys** | The five bindings, the tap threshold and the chord grace period |
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |
 | **Voice commands** | Every command with whether it works on this machine, and the timings |
@@ -360,9 +360,9 @@ whole recording is then transcribed, and the text is
 The tray menu has the same `Start conversation recording` and `Stop conversation
 recording`. While it records, the icon stays red and its tooltip shows the time so far.
 
-- **What is recorded.** The default output device through WASAPI loopback, and the
-  microphone dictation uses, mixed into one 16 kHz mono track. No driver or virtual audio
-  device is needed. A device unplugged or switched mid-call is picked up again; its part
+- **What is recorded.** The microphone dictation uses and the default output device
+  through WASAPI loopback, side by side in a 16 kHz stereo WAV: left your microphone,
+  right the computer. No driver or virtual audio device is needed. A device unplugged or switched mid-call is picked up again; its part
   is silence meanwhile, so the two sides stay in step.
 - **Dictation keeps working** while a conversation records, and between the pieces of
   its transcription, which is decoded five minutes at a time.
@@ -381,8 +381,31 @@ recording`. While it records, the icon stays red and its tooltip shows the time 
   `Ctrl+V`, whatever the delivery setting: typing a long transcript key by key would take
   minutes.
 
+### Who said what
+
+With `Settings → Audio → Label speakers` on (the default) the two tracks are transcribed
+separately and merged into a dialogue in time order, one line per turn:
+
+```text
+[00:00] Я: Привет. Ты слышишь меня нормально?
+[00:04] Собеседник: Да, слышу тебя хорошо. Как у тебя дела?
+```
+
+The saved file has the times; the pasted and copied text has the same lines without
+them. The two names are settings too (`Your label`, `Other side's label`). Off, the
+conversation is one block of text, as both sides heard together.
+
+Your microphone is always you and the computer is always the other side, so this is only
+as clean as the microphone is. **Use headphones.** From speakers the microphone hears the
+other side as well; a sentence of yours that repeats the other side's words at the same
+moment is taken for that echo and dropped, but only a clear repeat is, so some of their
+words may still show up under your name. If one track fails to transcribe, the other is
+still delivered and the recording is kept.
+
 `localstt-cli.exe --record-conversation 10` records 10 seconds into a WAV and reports what
 each source delivered, to check the devices without the tray app.
+`localstt-cli.exe --transcribe-conversation FILE --segments` also shows each track's
+segments with their times.
 
 The chord is changed in `Settings → Hotkeys` (`hotkey_conversation`). Windows has no
 shortcut on `Ctrl+Alt+Shift+R`, and its R is kept from the focused window. It cannot share
