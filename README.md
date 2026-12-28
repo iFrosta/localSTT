@@ -212,6 +212,22 @@ which takes its own chord pressed while nothing is recording. The one exception 
 Shift completing `Ctrl+Shift+Win` within `hotkey_mode_grace_seconds` (0.2 s) of
 `Ctrl+Win`, so a chord pressed key by key still becomes cleanup.
 
+### The glow
+
+While a dictation, cleanup or voice command is being recorded, a soft green glow runs
+along the screen edges, so you see at once whether a recording started. A conversation
+recording glows at half strength.
+
+It is an ordinary window of LocalSTT's own: click-through, never focused, not in Alt+Tab,
+and left out of screenshots, screen sharing and recordings (Windows 10 2004 and later).
+Nothing is injected into other programs. It is drawn once per recording, so it costs
+nothing while it stays up. Over a fullscreen game or presentation it stays off; a
+browser, editor or terminal filling the screen keeps it, since that is where you dictate.
+
+`Settings → General`: on or off, for conversations too, hiding over fullscreen apps, which
+monitors (primary by default; other monitors, all or the one with the cursor) and the
+colour (`#2BD67B`). `localstt-cli.exe --glow-test 3` shows it for three seconds.
+
 ### Changing them
 
 `Settings → Hotkeys`. Click a field, press the combination, let go — the chord is
@@ -243,7 +259,7 @@ restart; everything else applies on save.
 
 | Page | Holds |
 | --- | --- |
-| **General** | Model, compute type, language, beam size, voice activity filter, update check, start with Windows, the version |
+| **General** | Model, compute type, language, beam size, voice activity filter, update check, start with Windows, the recording glow, the version |
 | **Audio** | Microphone, sample rate, input normalisation; for conversations the longest recording, whether its audio is kept, speaker labels, their names and how many other participants |
 | **Hotkeys** | The five bindings, the tap threshold and the chord grace period |
 | **Delivery** | Typing vs pasting, the clipboard setting, typing speed |

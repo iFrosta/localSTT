@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "glow.hpp"
 #include <fstream>
 #include <sstream>
 #include <iomanip>
@@ -79,7 +80,7 @@ static Json defaults() { return {
     {"vad_filter",true},{"beam_size",5},{"api_host","127.0.0.1"},{"api_port",7777},
     {"microphone",nullptr},{"sample_rate",16000},{"channels",1},{"input_normalize_peak",0.35},{"input_max_gain",25.0},
     {"history_enabled",false},{"history_keep","7d"},{"performance_tracking",true},
-    {"eval_recording",false},{"eval_keep",50},{"conversation_max_minutes",180},{"conversation_keep_audio",false},{"conversation_speaker_labels",true},{"conversation_label_me","Я"},{"conversation_label_other","Собеседник"},{"conversation_remote_speakers","auto"},
+    {"eval_recording",false},{"eval_keep",50},{"conversation_max_minutes",180},{"conversation_keep_audio",false},{"conversation_speaker_labels",true},{"conversation_label_me","Я"},{"conversation_label_other","Собеседник"},{"conversation_remote_speakers","auto"},{"glow_enabled",true},{"glow_conversation",true},{"glow_hide_fullscreen",true},{"glow_monitors","primary"},{"glow_color","#2BD67B"},
     {"update_check_enabled",true},{"update_repository","iFrosta/localSTT"},{"update_check_interval_hours",24.0},{"ollama_base_url","http://127.0.0.1:11434"},{"ollama_model",nullptr},
     {"preferred_ollama_cleanup_models",{"qwen3:4b-instruct","qwen3:4b","qwen3:1.7b","qwen2.5:7b-instruct","qwen2.5:3b-instruct"}},
     {"ollama_timeout_seconds",20.0},{"paste_restore_delay_seconds",0.8},{"copy_to_clipboard",false},
@@ -105,6 +106,8 @@ static void validate(const Json& j) {
     for(const char* key:{"api_port","beam_size","sample_rate","channels","eval_keep","conversation_max_minutes"})if(!j[key].is_number_integer())throw std::runtime_error(std::string("Expected integer: ")+key);
     if(!j["ollama_model"].is_null()&&!j["ollama_model"].is_string()) throw std::runtime_error("Invalid Ollama model");
     for(const char* key:{"allowed_models","allowed_languages","preferred_ollama_cleanup_models"}) for(const auto& v:j[key]) if(!v.is_string()) throw std::runtime_error("Expected string list");
+    if(!parse_glow_color(j["glow_color"].get<std::string>())) throw std::runtime_error("glow_color must be a colour like #2BD67B");
+    if(const auto m=j["glow_monitors"].get<std::string>();m!="primary"&&m!="other"&&m!="all"&&m!="cursor") throw std::runtime_error("glow_monitors must be primary, other, all or cursor");
     if(j["update_check_interval_hours"].get<double>()<0) throw std::runtime_error("Out of range: update_check_interval_hours");
     if(j["api_port"].get<int>()<1||j["api_port"].get<int>()>65535) throw std::runtime_error("Port must be 1..65535");
     if(j["sample_rate"]!=16000||j["channels"]!=1) throw std::runtime_error("Native capture requires 16000 Hz mono");

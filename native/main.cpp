@@ -7,6 +7,7 @@
 #include "updates.hpp"
 #include "evaluation.hpp"
 #include "diarization.hpp"
+#include "glow.hpp"
 #include "vendor/httplib.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -215,6 +216,7 @@ class App {
     Config& cfg_;Service service_;Commands commands_;std::atomic<bool> ready_=false;Api api_;Ui ui_;
     std::shared_ptr<Session> session_;std::shared_ptr<Conversation> conversation_;std::future<void> init_,maintenance_;std::atomic<bool> quitting_=false;
     std::mutex status_mutex_,text_mutex_;Json status_={{"state","loading"},{"ready",false}};std::wstring last_;
+    std::unique_ptr<Glow> glow_;double glow_failure_until_=0;
     ChordTracker chords_;std::optional<Release> update_;bool bindings_logged_=false;const std::chrono::steady_clock::time_point began_=std::chrono::steady_clock::now();
     bool pending_=false;std::string pending_mode_;Target pending_target_{};bool restart_=false;
     std::chrono::steady_clock::time_point history_pruned_{};std::optional<std::string> history_keep_;
@@ -241,6 +243,19 @@ class App {
         {std::lock_guard lock(status_mutex_);if(release)status_["update"]={{"version",release->version},{"url",release->url},{"published",release->published},{"label",release->label()}};else if(forced)status_.erase("update");}
         // Only the automatic check announces itself; "Check now" answers in Settings.
         if(release&&!forced)notify(release->label()+". Open the tray menu to get it.");
+    }
+    bool recording_now() const{return session_&&!session_->done&&!session_->stop&&!session_->cancel;}
+    double seconds_since_start() const{return std::chrono::duration<double>(std::chrono::steady_clock::now()-began_).count();}
+    // The edge glow follows the recordings themselves on every tick, so however a recording
+    // ends (stopped, cancelled, discarded, failed, auto-stopped) the glow ends with it. It is
+    // only created once something is to be shown.
+    void update_glow(const Json& cfg){
+        const auto choice=choose_glow({cfg.value("glow_enabled",true),cfg.value("glow_conversation",true),recording_now(),conversation_&&!conversation_->done&&!conversation_->transcribing,seconds_since_start(),glow_failure_until_});
+        if(!choice.show&&!glow_)return;
+        if(!glow_)glow_=std::make_unique<Glow>();
+        Glow::Request r;r.show=choice.show;r.peak=choice.peak;r.monitors=cfg.value("glow_monitors",std::string("primary"));r.hide_fullscreen=cfg.value("glow_hide_fullscreen",true);
+        r.color=choice.failure?GlowColor{0xe5,0x48,0x4d}:parse_glow_color(cfg.value("glow_color",std::string())).value_or(GlowColor{});
+        glow_->update(r);
     }
     void cancel_session(){if(session_&&!session_->done&&!session_->cancel){session_->finish(true);notify("Recording cancelled");}}
     void log_bindings(const char* headline,const Json& cfg){
@@ -421,6 +436,7 @@ class App {
         auto cfg=cfg_.snapshot();prune_old_history(cfg);
         if(conversation_&&conversation_->done&&conversation_->worker.joinable())conversation_->worker.join();
         if(conversation_&&conversation_->done)conversation_.reset();
+        update_glow(cfg);
         // A recording that failed (the disk filled up) or reached its limit is transcribed as
         // far as it got. Nobody pressed anything, so the text is not pasted anywhere.
         if(conversation_&&!conversation_->transcribing){
@@ -464,7 +480,7 @@ public:
         for(size_t i=0;i<keys.size();++i)keys[i]=(GetAsyncKeyState(int(i))&0x8000)!=0;
         keys[VK_CONTROL]=false;keys[VK_SHIFT]=false;keys[VK_MENU]=false;
         HHOOK hook=SetWindowsHookExW(WH_KEYBOARD_LL,keyboard,GetModuleHandleW(nullptr),0);if(!hook)notify_error("Global hotkeys unavailable; use tray controls");
-        int code=ui_.run();if(hook)UnhookWindowsHookEx(hook);quitting_=true;service_.shutdown();
+        int code=ui_.run();if(hook)UnhookWindowsHookEx(hook);quitting_=true;glow_.reset();service_.shutdown();
         // Closing mid-conversation keeps the audio: it can be transcribed later from the file.
         if(conversation_&&!conversation_->done){if(!conversation_->transcribing)log("conversation: LocalSTT closed while recording; the recording is kept in "+utf8(conversation_->wav.wstring()));conversation_.reset();}if(session_){session_->finish(true);if(session_->worker.joinable())session_->worker.join();session_.reset();}if(init_.valid())init_.wait();if(maintenance_.valid())maintenance_.wait();return restart_?42:code;
     }
@@ -472,7 +488,7 @@ public:
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}
 int entry(int argc,wchar_t** argv){
     std::map<std::wstring,std::wstring> options;for(int i=1;i<argc;++i){std::wstring key=argv[i];if(!key.starts_with(L"--"))throw std::runtime_error("Unknown argument");options[key]=(i+1<argc&&!std::wstring(argv[i+1]).starts_with(L"--"))?argv[++i]:L"";}
-    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--record-conversation SECONDS [--output WAV]  (computer sound + microphone, no model)\n--transcribe-conversation WAV [--piece-seconds N] [--segments] [--remote-speakers auto|1|2|3|4]  (as the tray does after a conversation)\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --live-model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
+    if(options.contains(L"--help")){std::cout<<"LocalSTT native\n--transcribe FILE [--language ru|en|auto] [--output JSON] [--cleanup]\n--simulate-live FILE [--language ru|en|auto] [--output JSON]\n--transcribe-list LIST.json [--output JSON]  (benchmarks: model loaded once, no history)\n--type FILE --window HWND [--burst N]\n--serve [--port 7777] [--serve-seconds N]\n--self-test | --devices | --microphone-test | --version\n--record-conversation SECONDS [--output WAV]  (computer sound + microphone, no model)\n--glow-test SECONDS [--conversation|--failure] [--monitors primary|other|all|cursor]  (the recording glow, no model)\n--transcribe-conversation WAV [--piece-seconds N] [--segments] [--remote-speakers auto|1|2|3|4]  (as the tray does after a conversation)\n--cleanup-model [NAME] [--pull] [--apply] [--timeout SECONDS]\n--state-dir DIR --root DIR --model NAME --live-model NAME --compute-type TYPE --model-path GGML_FILE --beam-size N\nWithout options: tray application.\n";return 0;}
     if(options.contains(L"--version")){std::cout<<"LocalSTT "<<version<<" (native, CTranslate2 4.8.2; no Python)\n";return 0;}
     fs::path state=options.contains(L"--state-dir")?fs::path(options[L"--state-dir"]):default_state();
     fs::path root=options.contains(L"--root")?fs::path(options[L"--root"]):executable_dir();fs::create_directories(state);set_log_dir(state/L"logs");Config cfg(state,root);
@@ -480,7 +496,7 @@ int entry(int argc,wchar_t** argv){
     if(options.contains(L"--model"))override["model"]=utf8(options[L"--model"]);if(options.contains(L"--compute-type"))override["compute_type"]=utf8(options[L"--compute-type"]);if(options.contains(L"--live-model"))override["live_model"]=utf8(options[L"--live-model"]);
     // A one-off run (a benchmark, a test) uses its options without saving them into config.json;
     // only the tray application keeps them, as before.
-    const bool one_off=std::ranges::any_of(std::array{L"--transcribe",L"--transcribe-list",L"--simulate-live",L"--serve",L"--self-test",L"--type",L"--devices",L"--microphone-test",L"--record-conversation",L"--transcribe-conversation"},[&](const wchar_t* o){return options.contains(o);});
+    const bool one_off=std::ranges::any_of(std::array{L"--transcribe",L"--transcribe-list",L"--simulate-live",L"--serve",L"--self-test",L"--type",L"--devices",L"--microphone-test",L"--record-conversation",L"--transcribe-conversation",L"--glow-test"},[&](const wchar_t* o){return options.contains(o);});
     if(!override.empty()){if(one_off)cfg.override_for_run(override);else cfg.update(override);}
     if(options.contains(L"--type")){
         // Types a UTF-8 file into a window the caller names, the way dictation delivery types,
@@ -495,6 +511,23 @@ int entry(int argc,wchar_t** argv){
         return sent==wide_text.size()?0:1;
     }
     if(options.contains(L"--devices")){std::cout<<Recorder::devices().dump(2)<<'\n';return 0;}
+    if(options.contains(L"--glow-test")){
+        // Shows the recording glow for SECONDS as the tray does (--conversation: its half
+        // strength; --failure: the red flash) and reports whether it took the foreground.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        const double seconds=std::stod(options[L"--glow-test"]);if(!(seconds>0&&seconds<=60))throw std::runtime_error("--glow-test takes up to 60 seconds");
+        const auto c=cfg.snapshot();const bool failure=options.contains(L"--failure"),conversation=options.contains(L"--conversation");
+        Glow glow;Glow::Request r;r.show=true;r.peak=failure?failure_glow_peak:conversation?conversation_glow_peak:glow_peak;r.monitors=options.contains(L"--monitors")?utf8(options[L"--monitors"]):c.value("glow_monitors",std::string("primary"));r.hide_fullscreen=c.value("glow_hide_fullscreen",true);
+        r.color=failure?GlowColor{0xe5,0x48,0x4d}:parse_glow_color(c.value("glow_color",std::string())).value_or(GlowColor{});
+        const HWND before=GetForegroundWindow();bool stole=false;int windows=0;bool shown=false,excluded=false;
+        auto pump=[&]{MSG m;while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};
+        const auto began=std::chrono::steady_clock::now();
+        while(std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()<seconds){glow.update(r);pump();windows=std::max(windows,glow.windows());shown=shown||glow.visible();excluded=excluded||glow.capture_excluded();stole=stole||GetForegroundWindow()!=before;Sleep(25);}
+        r.show=false;const auto hiding=std::chrono::steady_clock::now();
+        while(glow.visible()&&std::chrono::duration<double>(std::chrono::steady_clock::now()-hiding).count()<2){glow.update(r);pump();Sleep(25);}
+        std::cout<<Json({{"windows",windows},{"shown",shown},{"capture_excluded",excluded},{"hidden_after",!glow.visible()},{"hide_seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-hiding).count()},{"foreground_changed",stole||GetForegroundWindow()!=before},{"failed",glow.failed()},{"foreground",Glow::foreground()}}).dump(2)<<'\n';
+        return glow.failed()?1:0;
+    }
     if(options.contains(L"--record-conversation")){
         // Records the computer's sound and the microphone for SECONDS into a WAV, as the tray's
         // conversation recording does, and prints what each source delivered. No model is loaded.
