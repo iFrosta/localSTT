@@ -1,21 +1,72 @@
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
-@@ -6805,4 +6805,6 @@
+@@ -25,4 +25,5 @@
+ #include <cstdio>
+ #include <cstring>
++#include <cstdlib>
+ #include <fstream>
+ #include <functional>
+@@ -6805,13 +6806,32 @@
      }
 
 +    bool reuse_language_encoding = false;
 +
      // auto-detect language if not specified
      if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
-@@ -6814,4 +6816,7 @@
+         std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
+
+-        const auto lang_id = whisper_lang_auto_detect_with_state(ctx, state, 0, params.n_threads, probs.data());
++        auto lang_id = whisper_lang_auto_detect_with_state(ctx, state, 0, params.n_threads, probs.data());
+         if (lang_id < 0) {
+             WHISPER_LOG_ERROR("%s: failed to auto-detect language\n", __func__);
              return -3;
          }
++        // Reuse the same distribution for restricted auto detection. A list
++        // containing no supported codes leaves unrestricted detection intact.
++        if (const char * allowed = std::getenv("LOCALSTT_ALLOWED_LANGUAGES")) {
++            const std::string codes = std::string(",") + allowed + ",";
++            int best = -1;
++            for (int id = 0; id <= whisper_lang_max_id(); ++id) {
++                const char * code = whisper_lang_str(id);
++                if (code && codes.find(std::string(",") + code + ",") != std::string::npos &&
++                    (best < 0 || probs[id] > probs[best])) {
++                    best = id;
++                }
++            }
++            if (best >= 0) lang_id = best;
++        }
 +        // Language detection just encoded offset zero into this state's cross-attention cache.
 +        // Consume it once, only when transcription uses the same audio context.
 +        reuse_language_encoding = params.offset_ms == 0 && params.audio_ctx == state->exp_n_audio_ctx;
          state->lang_id = lang_id;
          params.language = whisper_lang_str(lang_id);
-@@ -7014,5 +7019,10 @@
+@@ -6907,5 +6927,25 @@
+
+         // tokenize the initial prompt
++        std::string localized;
+         if (!params.prompt_tokens && params.initial_prompt) {
++            // Reserve room for recent speech. Trim whole terms from the end
++            // using the active model's tokenizer, preserving the highest priority.
++            localized = params.initial_prompt;
++            if (localized.rfind("We talk about ", 0) == 0 && params.language && strcmp(params.language, "ru") == 0) {
++                localized.replace(0, 14, "Говорим о ");
++            }
++            if (params.carry_initial_prompt && (localized.rfind("We talk about ", 0) == 0 ||
++                                                localized.rfind("Говорим о ", 0) == 0)) {
++                while (tokenize(ctx->vocab, localized).size() > 176) {
++                    const auto comma = localized.rfind(", ");
++                    if (comma == std::string::npos) {
++                        localized.clear();
++                        break;
++                    }
++                    localized.resize(comma);
++                    localized += ".";
++                }
++            }
++            params.initial_prompt = localized.c_str();
+             prompt_tokens.resize(1024);
+             int n_needed = whisper_tokenize(ctx, params.initial_prompt, prompt_tokens.data(), prompt_tokens.size());
+@@ -7014,5 +7054,10 @@
 
          // encode audio features starting at offset seek
 -        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {

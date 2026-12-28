@@ -16,7 +16,7 @@ fi
 resources="$bundle/Contents/Resources"
 mkdir -p "$bundle/Contents/MacOS" "$resources"
 xcrun --sdk macosx swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O Sources/*.swift -o "$bundle/Contents/MacOS/LocalSTT"
-cp Resources/LocalSTTMenuTemplate.svg ../../native/assets/localstt.ico ../../cleanup-prompt.txt ../../dictionary.json "$resources/"
+cp Resources/LocalSTTMenuTemplate.svg ../../native/assets/localstt.ico ../../cleanup-prompt.txt ../../dictionary.json ../../dictionary-blocklist.txt "$resources/"
 python3 ../release/icon.py ../../native/assets/localstt.ico "$resources/LocalSTT.icns"
 cp Info.plist "$bundle/Contents/"
 xattr -cr "$bundle"

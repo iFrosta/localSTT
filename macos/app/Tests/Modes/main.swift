@@ -54,6 +54,8 @@ struct ModesTests {
         let suite = "LocalSTT-tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        try shortcutTests(defaults)
+        if CommandLine.arguments.dropFirst(2).first == "--shortcuts-only" { return }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubOllama.self]
         let modes = DictationModes(defaults: defaults, directory: directory, network: URLSession(configuration: config))
@@ -182,14 +184,24 @@ struct ModesTests {
         let cli = modes.directory.appendingPathComponent("cli")
         let model = modes.directory.appendingPathComponent("model")
         try Data().write(to: model)
+        // A newly written executable can spend longer than the listening
+        // deadline in the OS launch check. Warm it once, vary only the data.
+        try """
+        #!/bin/sh
+        set -eu
+        test "$1" = -m
+        cat "$2" > "$9.txt"
+        """.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let warmup = Process()
+        warmup.executableURL = cli
+        warmup.arguments = ["-m", model.path, "-f", "", "-l", "auto", "-otxt", "-of", model.path]
+        try warmup.run()
+        warmup.waitUntilExit()
+        try check(warmup.terminationStatus == 0, "Mock command recognizer failed to start")
         func scenario(_ phrase: String, quiet: Double, enabled: Bool = true, cancel: Bool = false,
                       minAudio: Double = 0.1, earliest: Double, latest: Double) async throws {
-            try """
-            #!/bin/sh
-            while [ "$1" != "-of" ]; do shift; done
-            echo '\(phrase)' > "$2.txt"
-            """.write(to: cli, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+            try phrase.write(to: model, atomically: true, encoding: .utf8)
             defaults.set(enabled, forKey: "command_auto_stop")
             defaults.set(minAudio, forKey: "command_min_audio_seconds")
             let start = ProcessInfo.processInfo.systemUptime

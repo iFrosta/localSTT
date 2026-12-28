@@ -8,6 +8,8 @@ private struct DictationPreferences {
     let beam, threads: Int
     let timing: DeliveryTiming
     let clipboard: Bool
+    let evaluationLimit: Int?
+    let liveModel: String
 
     init(_ defaults: UserDefaults) {
         let paths = RuntimePaths()
@@ -19,6 +21,10 @@ private struct DictationPreferences {
         beam = max(1, defaults.object(forKey: "beamSize") as? Int ?? 5)
         threads = max(1, defaults.object(forKey: "threads") as? Int ?? 4)
         timing = DeliveryTiming(defaults)
+        let alternate = defaults.string(forKey: "live_model") ?? ""
+        liveModel = alternate.isEmpty ? model : alternate
+        evaluationLimit = defaults.bool(forKey: "eval_recording")
+            ? min(1000, max(1, defaults.object(forKey: "eval_keep") as? Int ?? 50)) : nil
         clipboard = defaults.bool(forKey: "copyToClipboard")
     }
 }
@@ -38,6 +44,8 @@ final class App: NSObject, NSApplicationDelegate {
     private let cancelItem = NSMenuItem()
     private let cleanupItem = NSMenuItem()
     private let commandItem = NSMenuItem()
+    private let inputAccessItem = NSMenuItem()
+    private var warnedAboutAccess = false
     private let settingsItem = NSMenuItem()
     private lazy var settings = SettingsWindowController(shortcutEvents: keys, applyShortcuts: { [weak self] draft in
         guard let self, self.session.phase == .idle else { throw Failure("Stop recording before changing shortcuts.") }
@@ -57,6 +65,7 @@ final class App: NSObject, NSApplicationDelegate {
     private var live: LiveCapture?
     private var liveMonitor: Timer?
     private var updateTimer: Timer?
+    private var menuTitles: [(NSMenuItem, String)] = []
     private let releaseItem = NSMenuItem()
     private var recorder: AudioCapture?
     private var recordingURL: URL?
@@ -95,6 +104,7 @@ final class App: NSObject, NSApplicationDelegate {
         add(commandItem, "Voice command", #selector(commandRecording))
         add(cancelItem, "Cancel dictation", #selector(cancel))
         menu.addItem(.separator())
+        add(inputAccessItem, "Enable automatic text input…", #selector(openInputAccess))
         add(settingsItem, "Settings…", #selector(openSettings))
         settingsItem.keyEquivalent = ","
         menu.addItem(.separator())
@@ -104,36 +114,73 @@ final class App: NSObject, NSApplicationDelegate {
         catch { note = "Shortcut unavailable: " + error.localizedDescription }
         do { try api.start() } catch { note += " • API: " + error.localizedDescription }
         NotificationCenter.default.addObserver(self, selector: #selector(manualReleaseCheck), name: Notification.Name("LocalSTT.CheckRelease"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: Notification.Name("LocalSTT.InterfaceLanguageChanged"), object: nil)
         checkRelease()
+        maintainHistory()
+        NotificationCenter.default.addObserver(self, selector: #selector(maintainHistory),
+                                               name: Notification.Name("LocalSTT.RetentionChanged"), object: nil)
         updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkRelease() }
+            Task { @MainActor in self?.checkRelease(); self?.maintainHistory() }
         }
         refresh()
     }
 
+    @objc private func maintainHistory() {
+        guard defaults.bool(forKey: "historyEnabled") else { return }
+        do {
+            try TranscriptHistory(url: modes.directory.appendingPathComponent("history.jsonl"))
+                .prune(keeping: defaults.string(forKey: "history_keep"))
+        } catch { note = "History: " + error.localizedDescription }
+        DictionaryPane.updateIfNeeded(directory: modes.directory, defaults: defaults)
+    }
+
+    @objc private func openInputAccess() {
+        SettingsWindowController.openInputAccess()
+    }
+
+    private func warnIfDenied(_ status: String) {
+        guard status == Target.denied, !warnedAboutAccess else { return }
+        warnedAboutAccess = true
+        let russian = defaults.string(forKey: "interfaceLanguage") == "ru"
+        let alert = NSAlert()
+        alert.messageText = russian ? "Диктовка скопирована в буфер" : "Dictation copied to the clipboard"
+        alert.informativeText = (russian
+            ? "Для автоматической вставки включите LocalSTT в разделе «Универсальный доступ». Если переключатель уже включён, удалите только запись LocalSTT и добавьте эту копию заново."
+            : "Enable LocalSTT in Accessibility to insert text automatically. If it is already on, remove only the LocalSTT entry and add this copy again.") + "\n\n" + Bundle.main.bundlePath
+        alert.addButton(withTitle: russian ? "Открыть настройки" : "Open Settings")
+        alert.addButton(withTitle: russian ? "Позже" : "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { openInputAccess() }
+    }
+
     private func add(_ entry: NSMenuItem, _ title: String, _ action: Selector) {
-        entry.title = title
+        menuTitles.append((entry, title))
+        entry.title = MenuLanguage.text(title, in: defaults)
         entry.target = self
         entry.action = action
         menu.addItem(entry)
     }
 
-    private func refresh() {
+    @objc private func refresh() {
         let phase = session.phase
         if let message = keys.phaseChanged() { note = message }
-        status.title = note
+        for (entry, title) in menuTitles { entry.title = MenuLanguage.text(title, in: defaults) }
+        let localizedNote = MenuLanguage.text(note, in: defaults)
+        status.title = localizedNote
         releaseItem.isHidden = defaults.string(forKey: "newRelease") == nil
         item.button?.image = statusIcon
         item.button?.imagePosition = .imageLeading
         item.button?.title = phase == .recording ? "●" : phase == .recognizing || phase == .delivering ? "…" : ""
-        item.button?.setAccessibilityLabel("LocalSTT, " + note)
-        item.button?.toolTip = note
-        toggleItem.title = (phase == .recording ? "Stop and transcribe" : "Start recording")
+        item.button?.setAccessibilityLabel("LocalSTT, " + localizedNote)
+        item.button?.toolTip = localizedNote
+        toggleItem.title = MenuLanguage.text(phase == .recording ? "Stop and transcribe" : "Start recording", in: defaults)
         toggleItem.isEnabled = phase == .idle || phase == .recording
         cleanupItem.isEnabled = phase == .idle
         commandItem.isEnabled = phase == .idle && (defaults.object(forKey: "commandsEnabled") as? Bool ?? true)
         cancelItem.isEnabled = phase != .idle
         settingsItem.isEnabled = phase == .idle
+        inputAccessItem.isHidden = AXIsProcessTrusted()
+        if inputAccessItem.isHidden { warnedAboutAccess = false }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -251,8 +298,9 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func startLive(_ audio: AudioCapture, _ destination: Target, _ prefs: DictationPreferences) {
-        let worker = LiveCapture(capture: audio, cli: prefs.cli, model: prefs.model, language: prefs.language,
-                                 beamSize: prefs.beam, threads: prefs.threads, canDeliver: { destination.focused },
+        let prompt = (try? Vocabulary.load()?.initialPrompt(language: prefs.language)) ?? ""
+        let worker = LiveCapture(capture: audio, cli: prefs.cli, model: prefs.liveModel, language: prefs.language,
+                                 beamSize: prefs.beam, threads: prefs.threads, interval: 1, prompt: prompt, canDeliver: { destination.focused },
                                  onConfirmed: { destination.appendLive($0) })
         live = worker
         var started = false
@@ -295,10 +343,9 @@ final class App: NSObject, NSApplicationDelegate {
             return Double(file.length) / format.sampleRate
         }, onFailure: { self.fail($0) }, launch: { duration in
             let began = ProcessInfo.processInfo.systemUptime
-            let process = try Whisper.run(cli: prefs.cli, model: prefs.model, wav: url, language: prefs.language,
+            let process = try Whisper.runJob(cli: prefs.cli, model: prefs.model, wav: url, language: prefs.language,
                                           beamSize: prefs.beam, threads: prefs.threads) { result in
-                self.session.discardRecording(directory)
-                guard self.session.accepts(id) else { return }
+                guard self.session.accepts(id) else { self.session.discardRecording(directory); return }
                 let elapsed = ProcessInfo.processInfo.systemUptime - began
                 if self.defaults.object(forKey: "performanceTracking") as? Bool ?? true {
                     self.defaults.set(duration, forKey: "lastAudioSeconds")
@@ -309,6 +356,7 @@ final class App: NSObject, NSApplicationDelegate {
                     self.api.record(audioSeconds: duration, processingSeconds: elapsed)
                     self.note = "Delivering…"
                     let task = Task { @MainActor in
+                        defer { self.session.discardRecording(directory) }
                         do {
                             let (finalText, status) = try await self.route(text, mode: finishedMode, live: finishedLive,
                                                                          target: destination, prefs: prefs)
@@ -316,19 +364,30 @@ final class App: NSObject, NSApplicationDelegate {
                             self.session.finish(id) {
                                 self.note = status
                                 do { if let finalText { try self.saveLast(finalText) } } catch { self.note += " Could not save last transcript." }
+                                if finishedMode != .command, let limit = prefs.evaluationLimit, duration >= 0.5 {
+                                    do {
+                                        try EvaluationStore(directory: self.modes.directory).save(wav: url, info: [
+                                            "text": text, "language": prefs.language, "beam_size": prefs.beam,
+                                            "model": URL(fileURLWithPath: prefs.model).lastPathComponent,
+                                            "live": finishedLive != nil, "processing_seconds": elapsed
+                                        ], keep: limit)
+                                    } catch { self.note += " Evaluation: " + error.localizedDescription }
+                                }
                                 self.refresh()
+                                self.warnIfDenied(status)
                             }
                         } catch { if self.session.accepts(id) { self.fail(error) } }
                     }
                     self.session.delivering(id) { task.cancel() }
                 case .failure(let error):
+                    self.session.discardRecording(directory)
                     self.fail(error)
                 }
                 self.refresh()
             }
             self.note = "Recognizing…"
             self.refresh()
-            return { if process.isRunning { process.terminate() } }
+            return { process.cancel() }
         })
         note = "Finalizing recording…"
         refresh()
