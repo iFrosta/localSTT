@@ -58,7 +58,10 @@ without a screen: colour parsing, the DPI-scaled band and its premultiplied fade
 monitors get it, the fullscreen verdict and what is shown when. The `recordings` test
 covers dictations that overlap: a press while the last one is still transcribed starts a
 new recording, turns come in recording order however long each takes, a cancelled or
-failed one passes its turn, and every way a recording ends turns the glow off.
+failed one passes its turn, and every way a recording ends turns the glow off. The
+`cancelled` test covers the kept cancelled recording: a cancel keeps it, a newer one
+replaces it, under a second is not kept, a recovery queues after earlier dictations and
+clears the slot, a day-old one expires, and the sidecar and WAV survive a restart.
 
 The optional `test_localstt_ct2` target verifies real GPU decoding, word alignment,
 silence, in-flight cancellation and reuse. `tests/Test-Ct2.ps1` runs it with the

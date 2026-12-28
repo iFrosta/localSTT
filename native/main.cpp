@@ -9,6 +9,7 @@
 #include "diarization.hpp"
 #include "glow.hpp"
 #include "recordings.hpp"
+#include "cancelled.hpp"
 #include "vendor/httplib.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -208,6 +209,8 @@ public:
 struct Session {
     Recorder recorder;std::atomic<bool> stop=false,cancel=false,done=false,processing=false;std::atomic<Phase> phase=Phase::recording;std::uint64_t ticket=0;std::mutex mutex;std::condition_variable changed;
     std::unique_ptr<LiveDictation> live=std::make_unique<LiveDictation>();std::thread worker;Target target;Json config;std::string mode;bool focus_lost=false,mode_ready=false;
+    // A cancelled recording being recovered from the tray: its audio instead of the recorder's.
+    std::optional<CancelledSlot::Taken> recovered;bool delivered=false;
     ~Session(){if(worker.joinable())worker.join();}
     void finish(bool cancelled){if(cancelled)cancel=true;recorder.stop();{std::lock_guard lock(mutex);stop=true;}if(live){if(cancelled)live->cancel();else live->stop();}changed.notify_all();}
 };
@@ -225,6 +228,8 @@ class App {
     std::shared_ptr<Session> session_;std::deque<std::shared_ptr<Session>> finishing_;TurnQueue turns_;std::shared_ptr<Conversation> conversation_;std::future<void> init_,maintenance_;std::atomic<bool> quitting_=false;
     std::mutex status_mutex_,text_mutex_;Json status_={{"state","loading"},{"ready",false}};std::wstring last_;
     std::unique_ptr<Glow> glow_;double glow_failure_until_=0;
+    // The last cancelled recording, kept for the tray's "Transcribe the cancelled recording".
+    CancelledSlot cancelled_{cfg_.state_dir/L"cancelled"};double cancelled_checked_=0;
     ChordTracker chords_;std::optional<Release> update_;bool bindings_logged_=false;const std::chrono::steady_clock::time_point began_=std::chrono::steady_clock::now();
     bool pending_=false;std::string pending_mode_;Target pending_target_{};bool restart_=false;
     std::chrono::steady_clock::time_point history_pruned_{};std::optional<std::string> history_keep_;
@@ -279,8 +284,8 @@ class App {
     // Esc cancels the recording being made; with none, the latest one still being worked on.
     // `by` says what asked for it, for the log.
     void cancel_session(const std::string& by){
-        if(recording_now()){log(by+" cancels "+session_->mode+" after "+elapsed_label(session_->recorder.duration()));session_->finish(true);notify("Recording cancelled");return;}
-        for(auto it=finishing_.rbegin();it!=finishing_.rend();++it)if(!(*it)->done&&!(*it)->cancel){(*it)->finish(true);log("dictation: "+by+" cancelled it while "+std::string((*it)->phase==Phase::cleanup?"cleaning up":"transcribing"));notify("Transcription cancelled");return;}
+        if(recording_now()){const double length=session_->recorder.duration();log(by+" cancels "+session_->mode+" after "+elapsed_label(length));session_->finish(true);notify(length>=kept_min_seconds?"Recording cancelled · kept: transcribe it from the tray menu":"Recording cancelled");return;}
+        for(auto it=finishing_.rbegin();it!=finishing_.rend();++it)if(!(*it)->done&&!(*it)->cancel){(*it)->finish(true);log("dictation: "+by+" cancelled it while "+std::string((*it)->phase==Phase::cleanup?"cleaning up":"transcribing"));notify((*it)->recovered||(*it)->recorder.duration()>=kept_min_seconds?"Transcription cancelled · the recording is kept in the tray menu":"Transcription cancelled");return;}
     }
     void log_bindings(const char* headline,const Json& cfg){
         log(std::string(headline)+": "+chord_label(cfg.value("hotkey_dictation",std::string()))+"=dictation, "+chord_label(cfg.value("hotkey_cleanup",std::string()))+"=cleanup, "+chord_label(cfg.value("hotkey_command",std::string()))+"=command; any of them stops the active recording, "+chord_label(bindings.cancel)+" cancels it; "+chord_label(bindings.conversation)+" starts or stops a conversation recording");
@@ -378,7 +383,7 @@ class App {
     void run_session(std::shared_ptr<Session> s){
         try{
             Result result;
-            if(s->mode=="dictation"&&s->config.value("live_dictation",false)){
+            if(s->mode=="dictation"&&s->config.value("live_dictation",false)&&!s->recovered){
                 // Typing waits for the dictations before it; the recording does not.
                 if(turns_.serving()!=s->ticket)log("dictation: live typing waits for the earlier dictations");
                 if(!turns_.wait(s->ticket,s->cancel))return;
@@ -413,7 +418,7 @@ class App {
                 if(s->cancel)return;s->phase=Phase::queued;
                 if(!turns_.wait(s->ticket,s->cancel))return;
                 s->processing=true;s->phase=Phase::transcribing;
-                std::vector<float> audio;if(!match){audio=s->recorder.snapshot();result=service_.transcribe(audio,s->config.value("language","auto"),0,false,false,&s->cancel);}
+                std::vector<float> audio;if(!match){audio=s->recovered?s->recovered->recording.samples:s->recorder.snapshot();result=service_.transcribe(audio,s->config.value("language","auto"),0,false,false,&s->cancel);}
                 if(s->cancel)return;
                 if(s->mode=="command"){
                     if(!match)match=commands_.match(result.json.value("text",""));
@@ -427,9 +432,54 @@ class App {
                 if(s->cancel)return;deliver(s->target,result.hypothesis.text,s->config,&s->cancel);
                 if(!s->cancel)keep_for_evaluation(*s,audio,result,recognised,false);
             }
-            if(!s->cancel){remember(result.hypothesis.text);service_.record(result);}
+            if(!s->cancel){remember(result.hypothesis.text);service_.record(result);s->delivered=true;}
         }catch(const std::exception&e){log(e.what());notify_error(e.what());}
     }
+    static std::string clock_label(std::int64_t when){std::time_t t=static_cast<std::time_t>(when);std::tm local{};if(localtime_s(&local,&t))return "";char text[8];std::strftime(text,sizeof(text),"%H:%M",&local);return text;}
+    static std::int64_t now_seconds(){return static_cast<std::int64_t>(unix_now());}
+    // On the job's own thread, after it ended: a cancelled recording is kept for the tray (and
+    // written to disk here, never on the hotkey path); a recovered one is forgotten once its
+    // text was delivered, and kept again if it was not.
+    void after_job_done(Session& s){
+        try{
+            switch(after_job(s.recovered.has_value(),s.delivered,s.cancel)){
+            case AfterJob::nothing:return;
+            case AfterJob::forget:cancelled_.forget(s.recovered->generation);log("dictation: the cancelled "+s.recovered->recording.mode+" from "+clock_label(s.recovered->recording.when)+" was recovered; its kept copy is deleted");return;
+            case AfterJob::restore:{auto when=clock_label(s.recovered->recording.when);cancelled_.restore(std::move(*s.recovered));s.recovered.reset();log("dictation: recovering the cancelled recording from "+when+" did not finish; it stays kept");return;}
+            case AfterJob::keep:{
+                const auto now=now_seconds();if(cancelled_.expire(now))log("dictation: the kept cancelled recording expired (older than a day) and is deleted");
+                auto audio=s.recorder.snapshot();const double length=double(audio.size())/16000;
+                if(cancelled_.keep(s.mode,std::move(audio),now))log("dictation: cancelled "+s.mode+" kept ("+kept_length_label(length)+") in "+utf8(cancelled_.wav().wstring())+"; the tray menu can transcribe it");
+                else if(length>0)log("dictation: cancelled "+s.mode+" not kept: "+kept_length_label(length)+" is under a second");
+                return;}
+            }
+        }catch(const std::exception&e){log(std::string("dictation: cancelled recording not kept on disk: ")+e.what());}
+    }
+    // Tray -> "Transcribe the cancelled recording": a new job in the queue, after the
+    // dictations already made, in the recording's mode (a command becomes plain dictation).
+    // It is pasted where the cursor is now, left on the clipboard and saved to history.
+    void recover_cancelled(Target target){
+        retire();if(!ready_){notify("Model is not ready yet");return;}
+        if(cancelled_.expire(now_seconds()))log("dictation: the kept cancelled recording expired (older than a day) and is deleted");
+        auto job=recover(cancelled_,turns_);if(!job){notify("No cancelled recording to transcribe");return;}
+        auto s=std::make_shared<Session>();s->mode=job->mode;s->config=cfg_.snapshot();s->config["copy_to_clipboard"]=true;s->target=target;
+        s->ticket=job->ticket;s->mode_ready=true;s->stop=true;s->phase=Phase::queued;
+        const auto length=kept_length_label(job->taken.recording.seconds()),when=clock_label(job->taken.recording.when),original=job->taken.recording.mode;
+        s->recovered=std::move(job->taken);
+        log("dictation: recovering the cancelled "+original+" from "+when+" ("+length+") as "+s->mode+(finishing_.empty()?"":" after "+std::to_string(finishing_.size())+" earlier "+(finishing_.size()==1?"one":"ones")));
+        notify("Transcribing the cancelled recording ("+length+")");
+        finishing_.push_back(s);
+        s->worker=std::thread([this,s]{Turn turn(turns_,s->ticket);run_session(s);after_job_done(*s);s->done=true;});
+    }
+    void load_cancelled(){
+        try{switch(cancelled_.load(now_seconds())){
+            case CancelledSlot::Loaded::kept:{auto info=cancelled_.info();if(info)log("dictation: a cancelled "+info->mode+" from "+clock_label(info->when)+" ("+kept_length_label(info->seconds)+") is kept; the tray menu can transcribe it");break;}
+            case CancelledSlot::Loaded::expired:log("dictation: the kept cancelled recording expired (older than a day) and is deleted");break;
+            case CancelledSlot::Loaded::damaged:log("dictation: the kept cancelled recording could not be read and is deleted");break;
+            case CancelledSlot::Loaded::none:break;}
+        }catch(const std::exception&e){log(std::string("dictation: kept cancelled recording: ")+e.what());}
+    }
+    Json cancelled_status() const{auto info=cancelled_.info();if(!info)return nullptr;return {{"seconds",info->seconds},{"length",kept_length_label(info->seconds)},{"time",clock_label(info->when)},{"mode",info->mode}};}
     // A press that does not start a recording is never silent: it is logged with the reason,
     // and unless a recording is already running (the glow shows that one) the edges flash red
     // and Windows plays its error sound.
@@ -451,7 +501,7 @@ class App {
             // The turn passes on however this ends, so later dictations never wait forever.
             Turn turn(turns_,s->ticket);
             {std::unique_lock lock(s->mutex);if(grace)s->changed.wait_for(lock,std::chrono::duration<double>(s->config.value("hotkey_mode_grace_seconds",.2)),[&]{return s->stop.load()||s->cancel.load();});s->mode_ready=true;}
-            if(!s->cancel)run_session(s);try{s->recorder.stop();}catch(const std::exception&e){log(e.what());notify_error(e.what());}s->done=true;});
+            if(!s->cancel)run_session(s);try{s->recorder.stop();}catch(const std::exception&e){log(e.what());notify_error(e.what());}after_job_done(*s);s->done=true;});
         return true;
     }
     void maintain(std::string action){
@@ -467,6 +517,7 @@ class App {
     void action(std::string action){
         if(action=="start"||action=="cleanup"||action=="command")start(action=="start"?"dictation":action,capture_target());
         else if(action=="cancel")cancel_session("tray menu");
+        else if(action=="recover")recover_cancelled(capture_target());
         else if(action=="stop"){if(recording_now()){log("tray menu stops "+session_->mode);session_->finish(false);}}
         else if(action=="conversation")toggle_conversation(capture_target());
         else if(action=="conversation-discard")discard_conversation();
@@ -477,6 +528,7 @@ class App {
     void tick(){
         if(quitting_)return;retire();
         auto cfg=cfg_.snapshot();prune_old_history(cfg);
+        if(const double t=seconds_since_start();t-cancelled_checked_>=60){cancelled_checked_=t;if(cancelled_.expire(now_seconds()))log("dictation: the kept cancelled recording expired (older than a day) and is deleted");}
         if(conversation_&&conversation_->done&&conversation_->worker.joinable())conversation_->worker.join();
         if(conversation_&&conversation_->done)conversation_.reset();
         update_glow(cfg);
@@ -514,10 +566,10 @@ class App {
         if(step.mode&&session_){std::lock_guard lock(session_->mutex);if(!session_->mode_ready){session_->mode=*step.mode;log("hotkeys: "+chord_label(keys_held)+" makes it "+*step.mode);}}
     }
 public:
-    App(Config& c):cfg_(c),service_(c),commands_(c),api_(service_,ready_),ui_(c,{[this]{tick();},[this](std::string a){action(std::move(a));},[this]{Json s;{std::lock_guard lock(status_mutex_);s=status_;}if(auto d=dictation_state_now();!d.empty())s["state"]=d;if(auto c=conversation_status();!c.is_null())s["conversation"]=c;return s;}}){}
+    App(Config& c):cfg_(c),service_(c),commands_(c),api_(service_,ready_),ui_(c,{[this]{tick();},[this](std::string a){action(std::move(a));},[this]{Json s;{std::lock_guard lock(status_mutex_);s=status_;}if(auto d=dictation_state_now();!d.empty())s["state"]=d;if(auto c=conversation_status();!c.is_null())s["conversation"]=c;if(auto k=cancelled_status();!k.is_null())s["cancelled"]=k;return s;}}){}
     int run(){
         std::ifstream last(cfg_.state_dir/L"last-transcript.txt",std::ios::binary);if(last){std::string text((std::istreambuf_iterator<char>(last)),{});last_=wide(text);}
-        init_=std::async(std::launch::async,[this]{try{service_.engine.load();ready_=true;auto health=service_.engine.health();auto devices=Recorder::devices();auto commands=commands_.statuses();auto rec=service_.cleanup_recommendation();{
+        init_=std::async(std::launch::async,[this]{load_cancelled();try{service_.engine.load();ready_=true;auto health=service_.engine.health();auto devices=Recorder::devices();auto commands=commands_.statuses();auto rec=service_.cleanup_recommendation();{
                 std::lock_guard lock(status_mutex_);status_=health;status_["ready"]=true;status_["state"]="ready";status_["microphones"]=devices;status_["commands"]=commands;status_["cleanup_recommendation"]=rec;
             }if(!api_.start(cfg_.snapshot()))notify("API port is busy. Dictation is available; choose a free port in Settings.");
             service_.preflight();auto dictate=parse_chord(cfg_.snapshot().value("hotkey_dictation",std::string()));notify(dictate.empty()?"Ready":"Ready: "+chord_label(dictate)+" to dictate");

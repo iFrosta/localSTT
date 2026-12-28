@@ -200,11 +200,18 @@ command, amber transcribing or cleaning up. A click on it, left or right, opens 
 | `Ctrl+Shift+Win` | Dictation with AI cleanup before the text is delivered. |
 | `Ctrl+Alt+Win` | Voice command. Nothing is typed. |
 | any of the three | Stops whatever recording is running, whichever mode started it. |
-| `Esc` | Cancels: nothing is transcribed, delivered or run. |
+| `Esc` | Cancels: nothing is transcribed, delivered or run. The audio is kept: see below. |
 | `Ctrl+Alt+Shift+R` | Starts and stops a [conversation recording](#recording-a-conversation). `Esc` does not cancel it. |
 
 Hold longer than `hotkey_tap_seconds` (0.45 s) and it behaves as push-to-talk; a shorter
 tap toggles instead.
+
+A cancelled recording is not lost. The last one (a second or longer) is kept, and the tray
+menu offers **Transcribe the cancelled recording (18 s, 18:05)**. It is transcribed after
+any dictation still in progress, in its own mode (a voice command as plain dictation, so
+nothing is run), pasted where the cursor is, left on the clipboard and saved to history.
+It is kept in `%APPDATA%\LocalSTT\cancelled\` across restarts, replaced by the next
+cancel, and deleted once recovered or a day old.
 
 A press starts a new recording whenever none is being recorded, also while the last one
 is still being transcribed, cleaned up or pasted. The texts arrive in the order they were
