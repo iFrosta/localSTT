@@ -132,6 +132,7 @@ ChordTracker::Step ChordTracker::tick(const Bindings& bindings, const KeyChord& 
         started_ = false;
         if (session == Session::recording) step.stop = true;
         else if (session == Session::idle) { seen_ = held; mode_ = *matched; started_ = true; step.start = mode_; }
+        else step.ignored = *matched;
     }
     // While the mode is open, the keys seen so far may complete a more specific chord.
     else if (matched && started_ && mode_open) {
@@ -142,6 +143,13 @@ ChordTracker::Step ChordTracker::tick(const Bindings& bindings, const KeyChord& 
     if (!matched && matched_ && started_ && session == Session::recording && now - pressed_ >= tap_seconds) step.stop = true;
     matched_ = matched;
     return step;
+}
+
+std::vector<unsigned> stale_keys(unsigned count, const std::function<bool(unsigned)>& marked, const std::function<bool(unsigned)>& hidden, const std::function<bool(unsigned)>& down) {
+    std::vector<unsigned> out;
+    for (unsigned i = 1; i < count; ++i)
+        if (marked(i) && !hidden(i) && !down(i)) out.push_back(i);
+    return out;
 }
 
 std::optional<std::string> Bindings::match(const KeyChord& held) const {

@@ -55,7 +55,10 @@ formats. The `diarization` test covers telling the other participants apart, wit
 models: merging alike voices, folding clusters with little speech, numbering, mapping turns
 onto sentences, sentence votes and the labels. The `glow` test covers the recording glow
 without a screen: colour parsing, the DPI-scaled band and its premultiplied fade, which
-monitors get it, the fullscreen verdict and what is shown when.
+monitors get it, the fullscreen verdict and what is shown when. The `recordings` test
+covers dictations that overlap: a press while the last one is still transcribed starts a
+new recording, turns come in recording order however long each takes, a cancelled or
+failed one passes its turn, and every way a recording ends turns the glow off.
 
 The optional `test_localstt_ct2` target verifies real GPU decoding, word alignment,
 silence, in-flight cancellation and reuse. `tests/Test-Ct2.ps1` runs it with the

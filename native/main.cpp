@@ -8,6 +8,7 @@
 #include "evaluation.hpp"
 #include "diarization.hpp"
 #include "glow.hpp"
+#include "recordings.hpp"
 #include "vendor/httplib.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -19,6 +20,7 @@
 #include <array>
 #include <algorithm>
 #include <condition_variable>
+#include <deque>
 using namespace localstt;
 using namespace std::chrono_literals;
 namespace {
@@ -199,8 +201,10 @@ public:
     bool start(const Json& cfg){if(!server_.bind_to_port(cfg.value("api_host","127.0.0.1"),cfg.value("api_port",7777)))return false;thread_=std::thread([this]{server_.listen_after_bind();});return true;}
     ~Api(){server_.stop();if(thread_.joinable())thread_.join();}
 };
+// One dictation, cleanup or command: its recording, then its turn at transcription and
+// delivery. Recordings never wait for one another; their turns come in recording order.
 struct Session {
-    Recorder recorder;std::atomic<bool> stop=false,cancel=false,done=false,processing=false;std::mutex mutex;std::condition_variable changed;
+    Recorder recorder;std::atomic<bool> stop=false,cancel=false,done=false,processing=false;std::atomic<Phase> phase=Phase::recording;std::uint64_t ticket=0;std::mutex mutex;std::condition_variable changed;
     std::unique_ptr<LiveDictation> live=std::make_unique<LiveDictation>();std::thread worker;Target target;Json config;std::string mode;bool focus_lost=false,mode_ready=false;
     ~Session(){if(worker.joinable())worker.join();}
     void finish(bool cancelled){if(cancelled)cancel=true;recorder.stop();{std::lock_guard lock(mutex);stop=true;}if(live){if(cancelled)live->cancel();else live->stop();}changed.notify_all();}
@@ -214,7 +218,9 @@ struct Conversation {
 };
 class App {
     Config& cfg_;Service service_;Commands commands_;std::atomic<bool> ready_=false;Api api_;Ui ui_;
-    std::shared_ptr<Session> session_;std::shared_ptr<Conversation> conversation_;std::future<void> init_,maintenance_;std::atomic<bool> quitting_=false;
+    // session_ is the recording being made, if any; finishing_ the earlier ones still being
+    // transcribed, cleaned up or delivered, oldest first. Both only on the UI thread.
+    std::shared_ptr<Session> session_;std::deque<std::shared_ptr<Session>> finishing_;TurnQueue turns_;std::shared_ptr<Conversation> conversation_;std::future<void> init_,maintenance_;std::atomic<bool> quitting_=false;
     std::mutex status_mutex_,text_mutex_;Json status_={{"state","loading"},{"ready",false}};std::wstring last_;
     std::unique_ptr<Glow> glow_;double glow_failure_until_=0;
     ChordTracker chords_;std::optional<Release> update_;bool bindings_logged_=false;const std::chrono::steady_clock::time_point began_=std::chrono::steady_clock::now();
@@ -244,7 +250,18 @@ class App {
         // Only the automatic check announces itself; "Check now" answers in Settings.
         if(release&&!forced)notify(release->label()+". Open the tray menu to get it.");
     }
-    bool recording_now() const{return session_&&!session_->done&&!session_->stop&&!session_->cancel;}
+    static JobView view(const Session& s){return {s.done?Phase::done:s.phase.load(),s.stop.load(),s.cancel.load(),s.mode};}
+    bool recording_now() const{return session_&&is_recording(view(*session_));}
+    // A stopped or cancelled recording steps aside at once, so the next press can start a new
+    // one while it is transcribed; finished ones are joined.
+    void retire(){
+        if(session_&&!is_recording(view(*session_))){finishing_.push_back(std::move(session_));session_.reset();}
+        std::erase_if(finishing_,[](const std::shared_ptr<Session>& s){if(!s->done)return false;if(s->worker.joinable())s->worker.join();return true;});
+    }
+    std::string dictation_state_now() const{
+        std::optional<JobView> active;if(session_)active=view(*session_);std::vector<JobView> behind;for(const auto& s:finishing_)behind.push_back(view(*s));
+        return dictation_state(active,behind);
+    }
     double seconds_since_start() const{return std::chrono::duration<double>(std::chrono::steady_clock::now()-began_).count();}
     // The edge glow follows the recordings themselves on every tick, so however a recording
     // ends (stopped, cancelled, discarded, failed, auto-stopped) the glow ends with it. It is
@@ -257,7 +274,11 @@ class App {
         r.color=choice.failure?GlowColor{0xe5,0x48,0x4d}:parse_glow_color(cfg.value("glow_color",std::string())).value_or(GlowColor{});
         glow_->update(r);
     }
-    void cancel_session(){if(session_&&!session_->done&&!session_->cancel){session_->finish(true);notify("Recording cancelled");}}
+    // Esc cancels the recording being made; with none, the latest one still being worked on.
+    void cancel_session(){
+        if(recording_now()){session_->finish(true);notify("Recording cancelled");return;}
+        for(auto it=finishing_.rbegin();it!=finishing_.rend();++it)if(!(*it)->done&&!(*it)->cancel){(*it)->finish(true);log("dictation: cancelled while "+std::string((*it)->phase==Phase::cleanup?"cleaning up":"transcribing"));notify("Transcription cancelled");return;}
+    }
     void log_bindings(const char* headline,const Json& cfg){
         log(std::string(headline)+": "+chord_label(cfg.value("hotkey_dictation",std::string()))+"=dictation, "+chord_label(cfg.value("hotkey_cleanup",std::string()))+"=cleanup, "+chord_label(cfg.value("hotkey_command",std::string()))+"=command; any of them stops the active recording, "+chord_label(bindings.cancel)+" cancels it; "+chord_label(bindings.conversation)+" starts or stops a conversation recording");
     }
@@ -355,6 +376,9 @@ class App {
         try{
             Result result;
             if(s->mode=="dictation"&&s->config.value("live_dictation",false)){
+                // Typing waits for the dictations before it; the recording does not.
+                if(turns_.serving()!=s->ticket)log("dictation: live typing waits for the earlier dictations");
+                if(!turns_.wait(s->ticket,s->cancel))return;
                 auto stats=std::make_shared<LiveStats>();stats->metadata=service_.engine.health();
                 LiveIO io;const double rms=s->config.value("command_silence_rms",.008);
                 io.capture=[s,rms](double offset,double maximum){auto samples=s->recorder.snapshot(offset,maximum);bool tail=samples.size()<size_t(maximum*16000);return live_window(std::move(samples),tail,rms);};
@@ -383,7 +407,9 @@ class App {
                         if(duration>=s->config.value("command_listen_timeout_seconds",15.0)||silence>=s->config.value("command_silence_timeout_seconds",2.5)){s->finish(false);break;}
                     }
                 }else{std::unique_lock lock(s->mutex);s->changed.wait(lock,[&]{return s->stop.load()||s->cancel.load();});}
-                if(s->cancel)return;s->processing=true;state("transcribing");
+                if(s->cancel)return;s->phase=Phase::queued;
+                if(!turns_.wait(s->ticket,s->cancel))return;
+                s->processing=true;s->phase=Phase::transcribing;
                 std::vector<float> audio;if(!match){audio=s->recorder.snapshot();result=service_.transcribe(audio,s->config.value("language","auto"),0,false,false,&s->cancel);}
                 if(s->cancel)return;
                 if(s->mode=="command"){
@@ -393,7 +419,7 @@ class App {
                     return;
                 }
                 const auto recognised=normalize_ellipses(result.hypothesis.text);
-                if(s->mode=="cleanup"){state("cleanup");result.hypothesis.text=wide(service_.cleanup(result.json.value("text","")));}
+                if(s->mode=="cleanup"){s->phase=Phase::cleanup;result.hypothesis.text=wide(service_.cleanup(result.json.value("text","")));}
                 result.finalize_text();
                 if(s->cancel)return;deliver(s->target,result.hypothesis.text,s->config,&s->cancel);
                 if(!s->cancel)keep_for_evaluation(*s,audio,result,recognised,false);
@@ -401,15 +427,29 @@ class App {
             if(!s->cancel){remember(result.hypothesis.text);service_.record(result);}
         }catch(const std::exception&e){log(e.what());notify_error(e.what());}
     }
-    void start(std::string mode,Target target,bool grace=false){
-        if(!ready_){notify("Model is not ready yet");return;}if(session_&&!session_->done){notify("Finish or cancel the current recording first");return;}
-        if(session_){if(session_->worker.joinable())session_->worker.join();session_.reset();}auto cfg=cfg_.snapshot();if(mode=="command"&&!cfg.value("commands_enabled",true)){notify("Voice commands are disabled");return;}
+    // A press that does not start a recording is never silent: it is logged with the reason,
+    // and unless a recording is already running (the glow shows that one) the edges flash red
+    // and Windows plays its error sound.
+    bool refuse(const std::string& mode,const std::string& why,bool error){
+        log("dictation: "+mode+" not started: "+why);
+        if(why!="a recording is already running"){glow_failure_until_=seconds_since_start()+failure_glow_seconds;MessageBeep(MB_ICONHAND);}
+        auto text=why;if(!text.empty())text[0]=static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+        if(error)notify_error("Recording did not start: "+why);else notify(text);
+        return false;
+    }
+    bool start(std::string mode,Target target,bool grace=false){
+        retire();auto cfg=cfg_.snapshot();
+        if(auto why=start_refusal(ready_,recording_now(),cfg.value("commands_enabled",true),mode))return refuse(mode,*why,false);
         auto s=std::make_shared<Session>();s->mode=mode;s->config=cfg;s->target=target;
-        try{s->recorder.start(cfg);}catch(const std::exception&e){notify_error(e.what());return;}
-        session_=s;state(mode=="command"?"command":"recording");notify("Recording started ("+mode+")");
+        try{s->recorder.start(cfg);}catch(const std::exception&e){return refuse(mode,e.what(),true);}
+        s->ticket=turns_.take();session_=s;notify("Recording started ("+mode+")");
+        if(!finishing_.empty())log("dictation: "+mode+" started while "+std::to_string(finishing_.size())+" earlier "+(finishing_.size()==1?"one is":"ones are")+" still finishing");
         s->worker=std::thread([this,s,grace]{
+            // The turn passes on however this ends, so later dictations never wait forever.
+            Turn turn(turns_,s->ticket);
             {std::unique_lock lock(s->mutex);if(grace)s->changed.wait_for(lock,std::chrono::duration<double>(s->config.value("hotkey_mode_grace_seconds",.2)),[&]{return s->stop.load()||s->cancel.load();});s->mode_ready=true;}
-            if(!s->cancel)run_session(s);try{s->recorder.stop();}catch(const std::exception&e){log(e.what());notify_error(e.what());}s->done=true;state("ready");});
+            if(!s->cancel)run_session(s);try{s->recorder.stop();}catch(const std::exception&e){log(e.what());notify_error(e.what());}s->done=true;});
+        return true;
     }
     void maintain(std::string action){
         if(maintenance_.valid()&&maintenance_.wait_for(0s)!=std::future_status::ready){notify("Maintenance task is already running");return;}
@@ -424,15 +464,15 @@ class App {
     void action(std::string action){
         if(action=="start"||action=="cleanup"||action=="command")start(action=="start"?"dictation":action,capture_target());
         else if(action=="cancel")cancel_session();
-        else if(action=="stop"){if(session_&&!session_->done)session_->finish(false);}
+        else if(action=="stop"){if(recording_now())session_->finish(false);}
         else if(action=="conversation")toggle_conversation(capture_target());
         else if(action=="conversation-discard")discard_conversation();
-        else if(action=="repeat") {if(session_&&!session_->done)return;auto target=capture_target();std::wstring text;{std::lock_guard lock(text_mutex_);text=last_;}if(!text.empty()){if(maintenance_.valid()&&maintenance_.wait_for(0s)!=std::future_status::ready)return;maintenance_=std::async(std::launch::async,[this,target,text]{deliver(target,text,cfg_.snapshot());});}}
-        else if(action=="quit"||action=="restart"){quitting_=true;if(action=="restart")restart_=true;if(session_&&!session_->done)session_->finish(true);if(action=="restart")PostMessageW(FindWindowW(L"LocalSTT.Native.Host",nullptr),WM_CLOSE,0,0);}
+        else if(action=="repeat") {if(recording_now())return;auto target=capture_target();std::wstring text;{std::lock_guard lock(text_mutex_);text=last_;}if(!text.empty()){if(maintenance_.valid()&&maintenance_.wait_for(0s)!=std::future_status::ready)return;maintenance_=std::async(std::launch::async,[this,target,text]{deliver(target,text,cfg_.snapshot());});}}
+        else if(action=="quit"||action=="restart"){quitting_=true;if(action=="restart")restart_=true;if(session_&&!session_->done)session_->finish(true);for(auto& f:finishing_)if(!f->done)f->finish(true);if(action=="restart")PostMessageW(FindWindowW(L"LocalSTT.Native.Host",nullptr),WM_CLOSE,0,0);}
         else maintain(action);
     }
     void tick(){
-        if(quitting_)return;if(session_&&session_->done){if(session_->worker.joinable())session_->worker.join();session_.reset();}
+        if(quitting_)return;retire();
         auto cfg=cfg_.snapshot();prune_old_history(cfg);
         if(conversation_&&conversation_->done&&conversation_->worker.joinable())conversation_->worker.join();
         if(conversation_&&conversation_->done)conversation_.reset();
@@ -457,16 +497,17 @@ class App {
         // was locked); a key it still thinks is down turned Ctrl+Win into Ctrl+Alt+Win, a voice
         // command. Windows' own key state settles it. A Win press the hook swallowed never
         // reached Windows, so it is not asked about.
-        for(unsigned i=1;i<keys.size();++i)if(keys[i]&&!swallowed[i]&&!captured[i]&&!(GetAsyncKeyState(int(i))&0x8000)){keys[i]=false;log("hotkeys: "+key_name(i).value_or(std::to_string(i))+" was still marked as held; released");}
+        for(unsigned i:stale_keys(static_cast<unsigned>(keys.size()),[](unsigned k){return keys[k].load();},[](unsigned k){return swallowed[k]||captured[k];},[](unsigned k){return (GetAsyncKeyState(int(k))&0x8000)!=0;})){keys[i]=false;log("hotkeys: "+key_name(i).value_or(std::to_string(i))+" was still marked as held; released");}
         auto keys_held=held();const double now=std::chrono::duration<double>(std::chrono::steady_clock::now()-began_).count();
-        const auto session=!session_?ChordTracker::Session::idle:session_->stop?ChordTracker::Session::busy:ChordTracker::Session::recording;
+        retire();const auto session=recording_now()?ChordTracker::Session::recording:ChordTracker::Session::idle;
         auto step=chords_.tick(bindings,keys_held,now,session,session_&&!session_->mode_ready,cfg.value("hotkey_tap_seconds",.45));
-        if(step.stop&&session_){session_->finish(false);pending_=false;}
+        if(step.stop&&recording_now()){session_->finish(false);pending_=false;}
+        if(step.ignored)log("hotkeys: "+chord_label(keys_held)+" ("+*step.ignored+") ignored while a recording was finishing");
         if(step.start){log("hotkeys: "+chord_label(keys_held)+" starts "+*step.start);start(*step.start,capture_target(),true);}
         if(step.mode&&session_){std::lock_guard lock(session_->mutex);if(!session_->mode_ready){session_->mode=*step.mode;log("hotkeys: "+chord_label(keys_held)+" makes it "+*step.mode);}}
     }
 public:
-    App(Config& c):cfg_(c),service_(c),commands_(c),api_(service_,ready_),ui_(c,{[this]{tick();},[this](std::string a){action(std::move(a));},[this]{Json s;{std::lock_guard lock(status_mutex_);s=status_;}if(auto c=conversation_status();!c.is_null())s["conversation"]=c;return s;}}){}
+    App(Config& c):cfg_(c),service_(c),commands_(c),api_(service_,ready_),ui_(c,{[this]{tick();},[this](std::string a){action(std::move(a));},[this]{Json s;{std::lock_guard lock(status_mutex_);s=status_;}if(auto d=dictation_state_now();!d.empty())s["state"]=d;if(auto c=conversation_status();!c.is_null())s["conversation"]=c;return s;}}){}
     int run(){
         std::ifstream last(cfg_.state_dir/L"last-transcript.txt",std::ios::binary);if(last){std::string text((std::istreambuf_iterator<char>(last)),{});last_=wide(text);}
         init_=std::async(std::launch::async,[this]{try{service_.engine.load();ready_=true;auto health=service_.engine.health();auto devices=Recorder::devices();auto commands=commands_.statuses();auto rec=service_.cleanup_recommendation();{
@@ -482,7 +523,7 @@ public:
         HHOOK hook=SetWindowsHookExW(WH_KEYBOARD_LL,keyboard,GetModuleHandleW(nullptr),0);if(!hook)notify_error("Global hotkeys unavailable; use tray controls");
         int code=ui_.run();if(hook)UnhookWindowsHookEx(hook);quitting_=true;glow_.reset();service_.shutdown();
         // Closing mid-conversation keeps the audio: it can be transcribed later from the file.
-        if(conversation_&&!conversation_->done){if(!conversation_->transcribing)log("conversation: LocalSTT closed while recording; the recording is kept in "+utf8(conversation_->wav.wstring()));conversation_.reset();}if(session_){session_->finish(true);if(session_->worker.joinable())session_->worker.join();session_.reset();}if(init_.valid())init_.wait();if(maintenance_.valid())maintenance_.wait();return restart_?42:code;
+        if(conversation_&&!conversation_->done){if(!conversation_->transcribing)log("conversation: LocalSTT closed while recording; the recording is kept in "+utf8(conversation_->wav.wstring()));conversation_.reset();}if(session_){session_->finish(true);finishing_.push_back(std::move(session_));session_.reset();}for(auto& f:finishing_){f->finish(true);if(f->worker.joinable())f->worker.join();}finishing_.clear();if(init_.valid())init_.wait();if(maintenance_.valid())maintenance_.wait();return restart_?42:code;
     }
 };
 fs::path default_state(){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&p)))throw std::runtime_error("Cannot find AppData");fs::path path=fs::path(p)/L"LocalSTT";CoTaskMemFree(p);return path;}

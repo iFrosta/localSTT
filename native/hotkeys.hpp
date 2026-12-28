@@ -55,7 +55,8 @@ class ChordTracker {
 public:
     // idle: nothing recording; recording: a chord would stop it; busy: it is finishing.
     enum class Session { idle, recording, busy };
-    struct Step { std::optional<std::string> start; bool stop = false; std::optional<std::string> mode; };
+    // ignored: a fresh chord that did nothing (a recording was finishing), to be logged.
+    struct Step { std::optional<std::string> start; bool stop = false; std::optional<std::string> mode; std::optional<std::string> ignored; };
     // held: the keys down now. mode_open: the running session's mode is still being decided
     // (the grace period after its start). tap_seconds: held longer, a release stops it.
     Step tick(const Bindings& bindings, const KeyChord& held, double now, Session session, bool mode_open, double tap_seconds);
@@ -71,6 +72,12 @@ private:
     double pressed_ = 0;
     bool started_ = false;
 };
+
+// Keys the hook still marks as held that Windows reports up: their release was missed (let
+// go over an elevated window, or while the screen was locked). A key the hook kept from
+// Windows (`hidden`: swallowed, or captured by a settings field) is not asked about, since
+// Windows never saw it go down. A key really held stays.
+std::vector<unsigned> stale_keys(unsigned count, const std::function<bool(unsigned)>& marked, const std::function<bool(unsigned)>& hidden, const std::function<bool(unsigned)>& down);
 
 // Records one chord: every key pressed until all of them are released again.
 class ChordRecorder {

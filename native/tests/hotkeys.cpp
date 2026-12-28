@@ -1,4 +1,5 @@
 #include "hotkeys.hpp"
+#include <array>
 #include <iostream>
 #include <stdexcept>
 
@@ -110,13 +111,15 @@ int main() {
             b.modes = {{"dictation", {"ctrl", "win"}}, {"cleanup", {"ctrl", "shift", "win"}}, {"command", {"ctrl", "alt", "win"}}};
             using S = ChordTracker::Session;
             const double tap = .45, grace = .2;
-            // A session driven by ticks; it records once started, is busy after a stop.
+            // A session driven by ticks, as the app drives it: a stopped recording steps aside at
+            // once (its transcription goes on behind it), so the loop is idle again.
             struct Run {
-                ChordTracker t; const Bindings& b; S session = S::idle; double started = -1, now = 0; std::string mode; int starts = 0, stops = 0;
+                ChordTracker t; const Bindings& b; S session = S::idle; double started = -1, now = 0; std::string mode; int starts = 0, stops = 0, ignored = 0;
                 void at(double time, KeyChord held, double tap_seconds = .45, double grace_seconds = .2) {
                     now = time;
                     auto step = t.tick(b, held, now, session, session == S::recording && now - started < grace_seconds, tap_seconds);
-                    if (step.stop) { check(session == S::recording, "only a recording is stopped"); session = S::busy; ++stops; }
+                    if (step.stop) { check(session == S::recording, "only a recording is stopped"); session = S::idle; ++stops; }
+                    if (step.ignored) ++ignored;
                     if (step.start) { check(session == S::idle, "only an idle loop starts"); session = S::recording; started = now; mode = *step.start; ++starts; }
                     if (step.mode) mode = *step.mode;
                 }
@@ -144,16 +147,44 @@ int main() {
                 late.at(0, {"ctrl", "win"}); late.at(.5, {"ctrl", "shift", "win"});
                 check(late.mode == "dictation", "Shift after the grace period changes nothing");
             }
-            {   // Tap to start, tap again to stop; a chord while the session is busy does nothing.
+            {   // Tap to start, tap again to stop; the next press starts a new recording at once,
+                // while the last one is still being transcribed.
                 Run r{{}, b};
                 r.at(0, {"ctrl", "win"}); r.at(.2, {});
                 check(r.starts == 1 && r.stops == 0, "a tap keeps recording");
                 r.at(3, {"ctrl", "win"});
                 check(r.stops == 1, "the next press stops it");
-                r.at(3.1, {}); r.at(3.5, {"ctrl", "alt", "win"});
-                check(r.starts == 1, "no new session while the last one finishes");
-                r.session = S::idle; r.at(4, {}); r.at(4.1, {"ctrl", "alt", "win"});
-                check(r.starts == 2 && r.mode == "command", "back to idle, the command chord starts a command");
+                r.at(3.1, {}); r.at(3.5, {"ctrl", "win"});
+                check(r.starts == 2 && r.mode == "dictation", "a press right after a stop starts the next recording");
+                r.at(3.6, {}); r.at(4, {"ctrl", "win"}); r.at(4.1, {}); r.at(4.5, {"ctrl", "alt", "win"});
+                check(r.stops == 2 && r.starts == 3 && r.mode == "command", "and the command chord a command");
+                // Holding the stopping chord does not start another one: only a fresh press does.
+                Run held{{}, b};
+                held.at(0, {"ctrl", "win"}); held.at(.2, {}); held.at(1, {"ctrl", "win"}); held.at(1.5, {"ctrl", "win"}); held.at(2, {});
+                check(held.starts == 1 && held.stops == 1, "the press that stops is not also a start");
+                // Were the loop ever told a recording is finishing, the press would be reported.
+                Run busy{{}, b};
+                busy.session = S::busy; busy.at(0, {"ctrl", "win"});
+                check(busy.starts == 0 && busy.ignored == 1, "a press that does nothing is reported, never silent");
+            }
+            {   // A release the hook missed: the key stays marked held, so the chord is still
+                // "matched" and pressing it again is no fresh press. Once Windows' key state
+                // clears the stale key, the next press starts a recording.
+                std::array<bool, 256> marked{}, hidden{}, down{};
+                marked[0x11] = marked[0x5b] = true;   // Ctrl and Win marked held...
+                hidden[0x5b] = true;                   // ...Win swallowed by the hook (Windows never saw it)
+                down[0x5b] = false; down[0x11] = false; // ...and Ctrl is up as far as Windows knows.
+                marked[0x10] = down[0x10] = true;      // Shift really held.
+                auto stale = stale_keys(256, [&](unsigned k) { return marked[k]; }, [&](unsigned k) { return hidden[k]; }, [&](unsigned k) { return down[k]; });
+                check(stale == std::vector<unsigned>{0x11}, "only the key Windows says is up and saw go down is released");
+                check(stale_keys(256, [](unsigned) { return false; }, [](unsigned) { return false; }, [](unsigned) { return false; }).empty(), "nothing marked, nothing stale");
+                Run r{{}, b};
+                r.at(0, {"ctrl", "win"}); r.at(.2, {"ctrl", "win"}); r.at(5, {"ctrl", "win"});
+                check(r.starts == 1 && r.stops == 0, "with the stale keys still marked, a second press is invisible");
+                r.at(5.1, {"win"});                     // Ctrl released by the fix-up
+                check(r.stops == 1, "the fix-up ends the stuck hold like a release");
+                r.at(6, {"ctrl", "win"});
+                check(r.starts == 2, "and the next press starts a recording again");
             }
             {   // Pressing another binding's chord during a held recording is not a second press.
                 Run r{{}, b};

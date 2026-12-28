@@ -206,6 +206,12 @@ command, amber transcribing or cleaning up. A click on it, left or right, opens 
 Hold longer than `hotkey_tap_seconds` (0.45 s) and it behaves as push-to-talk; a shorter
 tap toggles instead.
 
+A press starts a new recording whenever none is being recorded, also while the last one
+is still being transcribed, cleaned up or pasted. The texts arrive in the order they were
+recorded. A press that cannot start one (the model still loading, no microphone) is never
+silent: the edges flash red, Windows plays its error sound, a notice says why and the log
+has a line.
+
 The chord that starts a recording sets its mode, and the mode stays. Other keys touched
 while it runs change nothing: a stray Alt never turns a dictation into a voice command,
 which takes its own chord pressed while nothing is recording. The one exception is
@@ -216,7 +222,8 @@ Shift completing `Ctrl+Shift+Win` within `hotkey_mode_grace_seconds` (0.2 s) of
 
 While a dictation, cleanup or voice command is being recorded, a soft green glow runs
 along the screen edges, so you see at once whether a recording started. A conversation
-recording glows at half strength.
+recording glows at half strength. If a press cannot start a recording, the edges flash
+red for a second.
 
 It is an ordinary window of LocalSTT's own: click-through, never focused, not in Alt+Tab,
 and left out of screenshots, screen sharing and recordings (Windows 10 2004 and later).
