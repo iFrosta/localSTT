@@ -37,6 +37,13 @@ struct Bindings {
     // dictation plus Shift), so the longest chord wins.
     std::optional<std::string> match(const KeyChord& held) const;
     bool cancels(const KeyChord& held) const { return !cancel.empty() && std::includes(held.begin(), held.end(), cancel.begin(), cancel.end()); }
+    // Whether the key just pressed (`pressed`, now part of `held`) cancels: it has to be a key
+    // of the cancel chord, so a cancel key the hook still marks as held (a missed release) never
+    // turns another press into a cancel, and a press that holds a dictation chord stops or
+    // starts that dictation instead.
+    bool cancel_press(const KeyChord& held, const std::optional<std::string>& pressed) const {
+        return pressed && cancel.contains(*pressed) && cancels(held) && !match(held);
+    }
     // Every key that is part of some binding: delivery waits until these are up.
     KeyChord keys() const;
     // Whether pressing Win now continues a binding, so the Start menu must not see it.
@@ -72,6 +79,11 @@ private:
     double pressed_ = 0;
     bool started_ = false;
 };
+
+// A cancel request and a chord step from the same tick: the chord wins. A press that stops a
+// recording is never also the cancel of it, and a cancel never clears the way for a press to
+// start a new one.
+inline bool cancel_applies(bool requested, const ChordTracker::Step& step) { return requested && !step.stop && !step.start; }
 
 // Keys the hook still marks as held that Windows reports up: their release was missed (let
 // go over an elevated window, or while the screen was locked). A key the hook kept from

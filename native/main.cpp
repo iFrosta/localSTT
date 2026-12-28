@@ -25,6 +25,8 @@ using namespace localstt;
 using namespace std::chrono_literals;
 namespace {
 std::array<std::atomic<bool>,256> keys{},chord_keys{}; std::array<bool,256> swallowed{},captured{}; std::atomic<bool> cancel_requested=false,conversation_requested=false;
+// The keys that asked for the cancel, for the log. Written by the hook, read by tick(): both on the UI thread.
+std::string cancel_keys;
 // Whether the conversation chord was complete at the last key event: one press, one toggle.
 bool conversation_held=false;
 bool is_modifier(unsigned vk){return vk==VK_CONTROL||vk==VK_LCONTROL||vk==VK_RCONTROL||vk==VK_SHIFT||vk==VK_LSHIFT||vk==VK_RSHIFT||vk==VK_MENU||vk==VK_LMENU||vk==VK_RMENU;}
@@ -47,7 +49,7 @@ LRESULT CALLBACK keyboard(int code,WPARAM wp,LPARAM lp){
         if(!down&&captured[vk]){captured[vk]=false;if(recorder)PostMessageW(recorder,capture_message,vk,0);return 1;}
         if(recorder&&GetForegroundWindow()==GetAncestor(recorder,GA_ROOT)){PostMessageW(recorder,capture_message,vk,down);if(down){captured[vk]=true;return 1;}}
         else if(!recorder){
-            if(down&&!was_down&&bindings.cancels(held()))cancel_requested=true;
+            if(down&&!was_down&&bindings.cancel_press(held(),key_name(vk))){cancel_requested=true;cancel_keys=chord_label(held());}
             // The conversation chord toggles once per press. The key that completes it is kept
             // from the focused window, so Ctrl+Alt+Shift+R does not also reach the app.
             const bool conversation=bindings.toggles_conversation(held()),completes=conversation&&!conversation_held&&down&&!was_down;conversation_held=conversation;
@@ -275,9 +277,10 @@ class App {
         glow_->update(r);
     }
     // Esc cancels the recording being made; with none, the latest one still being worked on.
-    void cancel_session(){
-        if(recording_now()){session_->finish(true);notify("Recording cancelled");return;}
-        for(auto it=finishing_.rbegin();it!=finishing_.rend();++it)if(!(*it)->done&&!(*it)->cancel){(*it)->finish(true);log("dictation: cancelled while "+std::string((*it)->phase==Phase::cleanup?"cleaning up":"transcribing"));notify("Transcription cancelled");return;}
+    // `by` says what asked for it, for the log.
+    void cancel_session(const std::string& by){
+        if(recording_now()){log(by+" cancels "+session_->mode+" after "+elapsed_label(session_->recorder.duration()));session_->finish(true);notify("Recording cancelled");return;}
+        for(auto it=finishing_.rbegin();it!=finishing_.rend();++it)if(!(*it)->done&&!(*it)->cancel){(*it)->finish(true);log("dictation: "+by+" cancelled it while "+std::string((*it)->phase==Phase::cleanup?"cleaning up":"transcribing"));notify("Transcription cancelled");return;}
     }
     void log_bindings(const char* headline,const Json& cfg){
         log(std::string(headline)+": "+chord_label(cfg.value("hotkey_dictation",std::string()))+"=dictation, "+chord_label(cfg.value("hotkey_cleanup",std::string()))+"=cleanup, "+chord_label(cfg.value("hotkey_command",std::string()))+"=command; any of them stops the active recording, "+chord_label(bindings.cancel)+" cancels it; "+chord_label(bindings.conversation)+" starts or stops a conversation recording");
@@ -463,8 +466,8 @@ class App {
     }
     void action(std::string action){
         if(action=="start"||action=="cleanup"||action=="command")start(action=="start"?"dictation":action,capture_target());
-        else if(action=="cancel")cancel_session();
-        else if(action=="stop"){if(recording_now())session_->finish(false);}
+        else if(action=="cancel")cancel_session("tray menu");
+        else if(action=="stop"){if(recording_now()){log("tray menu stops "+session_->mode);session_->finish(false);}}
         else if(action=="conversation")toggle_conversation(capture_target());
         else if(action=="conversation-discard")discard_conversation();
         else if(action=="repeat") {if(recording_now())return;auto target=capture_target();std::wstring text;{std::lock_guard lock(text_mutex_);text=last_;}if(!text.empty()){if(maintenance_.valid()&&maintenance_.wait_for(0s)!=std::future_status::ready)return;maintenance_=std::async(std::launch::async,[this,target,text]{deliver(target,text,cfg_.snapshot());});}}
@@ -492,7 +495,9 @@ class App {
         // A settings field is recording a chord; nothing pressed meanwhile is a hotkey.
         if(capture_window()){chords_.reset();cancel_requested=false;conversation_requested=false;return;}
         if(conversation_requested.exchange(false)){log("hotkeys: "+chord_label(bindings.conversation)+" toggles the conversation recording");toggle_conversation(capture_target());}
-        if(cancel_requested.exchange(false)){pending_=false;cancel_session();}
+        // Taken now, acted on after the chord step: a press that stops or starts a dictation is
+        // never also a cancel (cancel_applies).
+        const bool cancel=cancel_requested.exchange(false);
         // The hook can miss a release (a key let go over an elevated window, or while the screen
         // was locked); a key it still thinks is down turned Ctrl+Win into Ctrl+Alt+Win, a voice
         // command. Windows' own key state settles it. A Win press the hook swallowed never
@@ -501,7 +506,9 @@ class App {
         auto keys_held=held();const double now=std::chrono::duration<double>(std::chrono::steady_clock::now()-began_).count();
         retire();const auto session=recording_now()?ChordTracker::Session::recording:ChordTracker::Session::idle;
         auto step=chords_.tick(bindings,keys_held,now,session,session_&&!session_->mode_ready,cfg.value("hotkey_tap_seconds",.45));
-        if(step.stop&&recording_now()){session_->finish(false);pending_=false;}
+        if(step.stop&&recording_now()){log("hotkeys: "+chord_label(keys_held)+" stops "+session_->mode+" after "+elapsed_label(session_->recorder.duration()));session_->finish(false);pending_=false;}
+        if(cancel_applies(cancel,step)){pending_=false;cancel_session("hotkeys: "+cancel_keys);}
+        else if(cancel)log("hotkeys: "+cancel_keys+" ignored: the same press "+(step.stop?"stops":"starts")+" a dictation");
         if(step.ignored)log("hotkeys: "+chord_label(keys_held)+" ("+*step.ignored+") ignored while a recording was finishing");
         if(step.start){log("hotkeys: "+chord_label(keys_held)+" starts "+*step.start);start(*step.start,capture_target(),true);}
         if(step.mode&&session_){std::lock_guard lock(session_->mutex);if(!session_->mode_ready){session_->mode=*step.mode;log("hotkeys: "+chord_label(keys_held)+" makes it "+*step.mode);}}

@@ -167,6 +167,41 @@ int main() {
                 busy.session = S::busy; busy.at(0, {"ctrl", "win"});
                 check(busy.starts == 0 && busy.ignored == 1, "a press that does nothing is reported, never silent");
             }
+            {   // Press, then press again: the second press stops the dictation, so it is transcribed.
+                // It is never a cancel, nor a cancel followed by a fresh start, also with Esc stuck in
+                // the key state (a missed release) or a cancel request landing in the same tick.
+                Bindings c = b; c.cancel = {"esc"};
+                struct Loop {
+                    ChordTracker t; const Bindings& b; S session = S::idle; int starts = 0, stops = 0, cancels = 0;
+                    // One key going down (`pressed`, already in `held`), then the tick that follows,
+                    // in the app's order: stop, then a cancel unless the chord acted, then start.
+                    void key(double now, KeyChord held, std::optional<std::string> pressed, bool other_cancel = false) {
+                        const bool cancel = (pressed && b.cancel_press(held, pressed)) || other_cancel;
+                        auto step = t.tick(b, held, now, session, false, .45);
+                        if (step.stop) { session = S::idle; ++stops; }
+                        if (cancel_applies(cancel, step) && session == S::recording) { session = S::idle; ++cancels; }
+                        if (step.start) { session = S::recording; ++starts; }
+                    }
+                };
+                Loop plain{{}, c};
+                plain.key(0, {"ctrl"}, "ctrl"); plain.key(.05, {"ctrl", "win"}, "win"); plain.key(.2, {}, {});
+                plain.key(18, {"ctrl"}, "ctrl"); plain.key(18.05, {"ctrl", "win"}, "win"); plain.key(18.2, {}, {});
+                check(plain.starts == 1 && plain.stops == 1 && plain.cancels == 0, "press, press again: one recording, stopped, not cancelled");
+                Loop stuck{{}, c};
+                stuck.key(0, {"esc", "ctrl"}, "ctrl"); stuck.key(.05, {"esc", "ctrl", "win"}, "win"); stuck.key(.2, {"esc"}, {});
+                stuck.key(18, {"esc", "ctrl"}, "ctrl"); stuck.key(18.05, {"esc", "ctrl", "win"}, "win"); stuck.key(18.2, {"esc"}, {});
+                check(stuck.starts == 1 && stuck.stops == 1 && stuck.cancels == 0, "an Esc still marked held never turns the stopping press into a cancel");
+                check(!c.cancel_press({"esc", "ctrl"}, "ctrl") && !c.cancel_press({"esc", "ctrl", "win"}, "win"), "only the cancel key itself going down cancels");
+                Loop same{{}, c};
+                same.key(0, {"ctrl", "win"}, "win"); same.key(.2, {}, {});
+                same.key(18, {"ctrl", "win"}, "win", true); same.key(18.2, {}, {});
+                check(same.stops == 1 && same.cancels == 0 && same.starts == 1, "a cancel in the same tick as the stopping press is dropped: no cancel, no new start");
+                check(!cancel_applies(true, ChordTracker::Step{"dictation"}) && !cancel_applies(false, {}) && cancel_applies(true, {}), "the chord wins a tick it acts in");
+                Loop esc{{}, c};
+                esc.key(0, {"ctrl", "win"}, "win"); esc.key(.2, {}, {}); esc.key(5, {"esc"}, "esc");
+                check(esc.cancels == 1 && esc.stops == 0, "Esc on its own still cancels");
+                check(!c.cancel_press({"ctrl", "win", "esc"}, "esc"), "Esc with a dictation chord held is part of that chord, not a cancel");
+            }
             {   // A release the hook missed: the key stays marked held, so the chord is still
                 // "matched" and pressing it again is no fresh press. Once Windows' key state
                 // clears the stale key, the next press starts a recording.
