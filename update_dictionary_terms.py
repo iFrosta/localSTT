@@ -1,17 +1,20 @@
 """Keep dictionary.json's term list in step with what you actually dictate.
 
-Run once a day (install-dictionary-update.ps1 schedules it). It reads the last 7 days of
-history.jsonl (the 7 days LocalSTT keeps by default) and adds, at the end of "terms", Latin-script names that keep coming up:
-acronyms (RPC, BE), words with digits or inner capitals (USB3, SyncDev) and names that
-are written with a capital letter in the middle of a sentence (Windows). Everything else
-is left alone:
+Run once a day (install-dictionary-update.ps1 schedules it). Only the first terms fit the
+part of Whisper's prompt LocalSTT gives them (the rest are left out from the end), so it
+orders "terms" by how useful each is in the prompt, and adds Latin-script names that keep
+coming up: acronyms (RPC, BE), words with digits or inner capitals (USB3, SyncDev) and
+names written with a capital letter in the middle of a sentence (Windows).
 
-- Your own terms stay first, in your order, and are never removed or moved.
-- Terms it added are listed under "auto_terms" as well, and are dropped again once they
-  stop occurring.
+- Every term gets a score from history.jsonl, remembered in term-stats.json with a 30-day
+  half-life, so it outlasts the 7 days of history: how often you said it, and, weighing
+  more, how often Whisper got it wrong (see score()). Terms not said lately sink.
+- Terms listed under "pinned" in dictionary.json stay first, in that order.
+- Your own terms are never removed; one that sinks past the budget stays in the file.
+- Terms it added are listed under "auto_terms" as well, compete in the same ranking, go in
+  only if they land inside the budget, and are dropped again once they stop occurring.
 - Replacements are never added. Words in the blocklist are never added.
-- A term goes in only if the whole list still fits the part of Whisper's prompt LocalSTT
-  gives the terms, measured with the model's own tokenizer, so the app drops nothing.
+- The budget is measured with the model's own tokenizer, as the app measures it.
 
 Before each write dictionary.json is copied to dictionary-backups\\, and every change is
 appended to dictionary-changes.log, both next to dictionary.json in %APPDATA%\\LocalSTT.
@@ -19,7 +22,7 @@ LocalSTT re-reads the file before each dictation, so no restart is needed.
 
     python3 update_dictionary_terms.py --dry-run        # what would change
     python3 update_dictionary_terms.py                  # apply it
-    python3 update_dictionary_terms.py --list           # terms and replacements
+    python3 update_dictionary_terms.py --list           # terms with scores, and replacements
     python3 update_dictionary_terms.py --remove WORD    # remove a term and block it
     python3 update_dictionary_terms.py --remove-replacement PHRASE
 """
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -49,6 +53,13 @@ BLOCKLIST = "dictionary-blocklist.txt"
 CHANGES = "dictionary-changes.log"
 BACKUPS = "dictionary-backups"
 KEEP_BACKUPS = 30
+STATS = "term-stats.json"
+# Ranking (see score()): an error weighs four mentions, a mention of a term you have had to
+# write replacements for weighs two, and everything halves every 30 days.
+HALF_LIFE_DAYS = 30.0
+MENTION_WEIGHT = 1.0
+REPLACED_MENTION_WEIGHT = 2.0
+ERROR_WEIGHT = 4.0
 SENTENCE_END = re.compile(r"(^|[.!?…:;\n])\s*$")
 
 
@@ -223,11 +234,6 @@ def blocked(word: str, patterns: list[str]) -> bool:
 
 
 # --- Choosing terms -----------------------------------------------------------------------
-def recent_texts(history: Path, days: int) -> list[str]:
-    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
-    return suggest.read_texts(history, since)
-
-
 def occurrences(texts: list[str]) -> dict[str, dict]:
     """Per lower-cased Latin word: total count, dictations, and spellings outside sentence starts."""
     words: dict[str, dict] = defaultdict(lambda: {"count": 0, "dictations": 0, "inner": Counter(), "all": Counter()})
@@ -289,9 +295,193 @@ def candidates(texts: list[str], existing: list[str], patterns: list[str], min_c
     return sorted(found, key=lambda c: (-c["count"], c["term"].lower()))
 
 
-def plan(data: dict, texts: list[str], patterns: list[str], tokenizer: Tokenizer | None, args) -> dict:
+# --- Usefulness: stats kept across runs -------------------------------------------------
+def read_rows(history: Path) -> list[tuple[str, str]]:
+    """(timestamp, text) of every dictation in the history, oldest first."""
+    rows = []
+    with history.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and isinstance(row.get("ts"), str):
+                rows.append((row["ts"], row["text"]))
+    return sorted(rows)
+
+
+def row_id(ts: str, text: str) -> str:
+    return ts + "|" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+
+
+def parse_time(ts: str) -> datetime | None:
+    try:
+        return datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+
+
+def decay(days: float) -> float:
+    return 0.5 ** (max(0.0, days) / HALF_LIFE_DAYS)
+
+
+def count_word(term: str, text: str) -> int:
+    """Whole-word, case-insensitive occurrences of `term` in `text`."""
+    term, text = term.lower(), text.lower()
+    count, pos = 0, text.find(term)
+    while pos != -1:
+        end = pos + len(term)
+        if (pos == 0 or not word_char(text[pos - 1])) and (end == len(text) or not word_char(text[end])):
+            count += 1
+        pos = text.find(term, pos + 1)
+    return count
+
+
+class Misheard:
+    """Words in recognised text that are a term Whisper got wrong and nothing fixed: a Cyrillic
+    form that sounds like it (коммит for commit, as suggest_dictionary_terms.py finds them) or
+    a Latin spelling that sounds the same but is written differently (Claud for Claude)."""
+
+    def __init__(self, terms: list[str], replacements: dict):
+        known = {t.lower() for t in terms} | {str(v).lower() for v in replacements.values()} | {str(k).lower() for k in replacements}
+        self.known = known
+        self.keys = []
+        for term in terms:
+            if not suggest.LATIN_WORD.fullmatch(term):
+                continue  # several words, or not Latin: replacements are the only signal
+            key, letters = suggest.phonetic(term), suggest.spelled(term)
+            if len(key) >= 4 or letters:
+                self.keys.append((term, key if len(key) >= 4 else None, letters))
+        self.cache: dict[str, list[str]] = {}
+
+    def _sounds_like(self, word: str, cyrillic: bool) -> list[str]:
+        candidates = suggest.stems(word) if cyrillic else {word}
+        sounds = {suggest.phonetic(suggest.transliterate(stem) if cyrillic else stem) for stem in candidates}
+        found = []
+        for term, key, letters in self.keys:
+            # The term with or without a plural or possessive ending (searcher, Searchers's) is no error.
+            if not cyrillic and any(a == b + end for a, b in ((word, term.lower()), (term.lower(), word)) for end in ("s", "es", "'s")):
+                continue
+            if cyrillic and letters and letters in candidates:
+                found.append(term)
+                continue
+            if not key:
+                continue
+            limit = suggest.allowed_distance(key)
+            if any(s[:1] == key[:1] and abs(len(s) - len(key)) <= limit and suggest.distance(s, key) <= limit for s in sounds):
+                found.append(term)
+        return found
+
+    def errors(self, text: str) -> Counter:
+        found = Counter()
+        for word in suggest.CYRILLIC_WORD.findall(text) + [w.strip("-._'") for w in suggest.LATIN_WORD.findall(text)]:
+            lower = word.lower()
+            if len(lower) < 3 or lower in self.known or lower in suggest.STOPWORDS:
+                continue
+            if lower not in self.cache:
+                self.cache[lower] = self._sounds_like(lower, bool(suggest.CYRILLIC_WORD.fullmatch(lower)))
+            for term in self.cache[lower]:
+                found[term] += 1
+        return found
+
+
+def replaced_terms(replacements: dict) -> set[str]:
+    """Terms a replacement writes: ones Whisper has been seen to get wrong."""
+    return {str(value).lower() for value in replacements.values()}
+
+
+def update_stats(stats: dict, rows: list[tuple[str, str]], terms: list[str], replacements: dict, at: datetime) -> dict:
+    """The stats with every history entry not yet counted added, decayed to `at`. Idempotent:
+    an entry is counted once, however often this runs; a term seen for the first time is
+    counted over the whole history there is."""
+    stats = json.loads(json.dumps(stats)) if isinstance(stats, dict) else {}
+    table = stats.get("terms") if isinstance(stats.get("terms"), dict) else {}
+    updated = parse_time(str(stats.get("updated", ""))) or at
+    factor = decay((at - updated).total_seconds() / 86400)
+    for entry in table.values():
+        entry["mentions"] = float(entry.get("mentions", 0)) * factor
+        entry["errors"] = float(entry.get("errors", 0)) * factor
+    watermark = parse_time(str(stats.get("watermark", "")))
+    seen = set(stats.get("seen", [])) if isinstance(stats.get("seen"), list) else set()
+    fresh = [t for t in terms if t.lower() not in table]
+    misheard = Misheard(terms, replacements)
+
+    def counted(ts: str, text: str) -> bool:
+        when = parse_time(ts)
+        if watermark is None or when is None:
+            return False
+        return when <= watermark - timedelta(days=1) or row_id(ts, text) in seen
+
+    for term in terms:
+        table.setdefault(term.lower(), {"term": term, "mentions": 0.0, "errors": 0.0, "last_seen": None})["term"] = term
+    newest = watermark
+    for ts, text in rows:
+        when = parse_time(ts)
+        if when is None or when > at:
+            continue
+        newest = when if newest is None or when > newest else newest
+        weight = decay((at - when).total_seconds() / 86400)
+        targets = terms if not counted(ts, text) else fresh
+        if not targets:
+            continue
+        errors = misheard.errors(text)
+        for term in targets:
+            mentions, wrong = count_word(term, text), errors.get(term, 0)
+            if mentions or wrong:
+                entry = table[term.lower()]
+                entry["mentions"] += mentions * weight
+                entry["errors"] += wrong * weight
+                entry["last_seen"] = max(filter(None, [entry.get("last_seen"), ts[:19]]))
+    # Forget what no term keeps any more of; a term in the dictionary always stays.
+    keep = {t.lower() for t in terms}
+    table = {k: v for k, v in table.items() if k in keep or v["mentions"] + v["errors"] >= 0.01}
+    if newest is not None:
+        stats["watermark"] = newest.strftime("%Y-%m-%dT%H:%M:%S")
+        stats["seen"] = sorted(row_id(ts, text) for ts, text in rows
+                               if (parse_time(ts) or datetime.min) >= newest - timedelta(days=2))
+    stats.update({"version": 1, "half_life_days": HALF_LIFE_DAYS, "updated": at.strftime("%Y-%m-%dT%H:%M:%S"), "terms": table})
+    return stats
+
+
+def score(entry: dict | None, replaced: bool) -> float:
+    """How much a term gains from being in the prompt. An error (a form of it Whisper wrote
+    and nothing fixed) weighs four mentions: the prompt is what keeps Whisper from mangling a
+    word, and a word it already spells right gains little. A mention of a term that has
+    replacements weighs two: you wrote them because Whisper got it wrong, and the text keeps
+    no trace of which mentions they fixed."""
+    if not entry:
+        return 0.0
+    mention = REPLACED_MENTION_WEIGHT if replaced else MENTION_WEIGHT
+    return round(entry.get("mentions", 0) * mention + entry.get("errors", 0) * ERROR_WEIGHT, 3)
+
+
+def ranked(terms: list[str], pinned: list[str], scores: dict[str, float]) -> list[str]:
+    """Pinned first, in their order; then by score, ties in the current order."""
+    pins = [t for p in pinned for t in terms if t.lower() == p.lower()]
+    pins = list(dict.fromkeys(pins))
+    rest = [t for t in terms if t not in pins]
+    return pins + sorted(rest, key=lambda t: (-scores.get(t.lower(), 0.0), rest.index(t)))
+
+
+def fitting(tokenizer: Tokenizer | None, terms: list[str]) -> int:
+    """How many terms from the start fit the budget, counted as the app counts them."""
+    if tokenizer is None:
+        return len(terms)
+    fitted = 0
+    while fitted < len(terms) and prompt_tokens(tokenizer, terms[: fitted + 1]) <= PROMPT_TERM_BUDGET:
+        fitted += 1
+    return fitted
+
+
+def plan(data: dict, rows: list[tuple[str, str]], patterns: list[str], tokenizer: Tokenizer | None, args,
+         stats: dict | None = None, at: datetime | None = None) -> dict:
+    at = at or datetime.now()
+    since = (at - timedelta(days=args.days)).strftime("%Y-%m-%dT%H:%M:%S")
+    texts = [text for ts, text in rows if ts >= since]
     terms = [t for t in data.get("terms", []) if isinstance(t, str)]
     auto = [t for t in data.get("auto_terms", []) if isinstance(t, str) and t in terms]
+    pinned = [t for t in data.get("pinned", []) if isinstance(t, str)]
+    replacements = data.get("replacements", {}) if isinstance(data.get("replacements"), dict) else {}
     mine = [t for t in terms if t not in auto]
     counts = {lower: entry["count"] for lower, entry in occurrences(texts).items()}
     keep, dropped = [], []
@@ -303,20 +493,43 @@ def plan(data: dict, texts: list[str], patterns: list[str], tokenizer: Tokenizer
             dropped.append((term, count, "blocked"))
         else:
             keep.append(term)
-    added, skipped = [], []
-    for candidate in candidates(texts, mine + keep, patterns, args.min_count, args.min_dictations):
-        trial = mine + keep + [c["term"] for c in added] + [candidate["term"]]
-        if tokenizer is None:
-            skipped.append((candidate, "no tokenizer to measure the prompt"))
-        elif prompt_tokens(tokenizer, trial) <= PROMPT_TERM_BUDGET:
-            added.append(candidate)
-        else:
-            skipped.append((candidate, "does not fit the prompt"))
-    final = mine + keep + [c["term"] for c in added]
+    found = candidates(texts, mine + keep, patterns, args.min_count, args.min_dictations)
+    # A new name can only go in once the prompt can be measured.
+    offered = [c["term"] for c in found] if tokenizer is not None else []
+    pool = mine + keep + offered
+    stats = update_stats(stats or {}, rows, pool, replacements, at)
+    replaced = replaced_terms(replacements)
+    scores = {t.lower(): score(stats["terms"].get(t.lower()), t.lower() in replaced) for t in pool}
+    order = ranked(pool, pinned, scores)
+    fitted = fitting(tokenizer, order)
+    inside_budget = set(order[:fitted])
+    added = [c for c in found if c["term"] in offered and c["term"] in inside_budget]
+    skipped = [(c, "no tokenizer to measure the prompt") for c in found if tokenizer is None]
+    skipped += [(dict(c, score=scores[c["term"].lower()]), "does not fit the prompt")
+                for c in found if c["term"] in offered and c["term"] not in inside_budget]
+    final = [t for t in order if t not in offered or t in inside_budget]
+    fitted = fitting(tokenizer, final)
+    added_terms = [c["term"] for c in added]
     return {"mine": mine, "keep": keep, "dropped": dropped, "added": added, "skipped": skipped, "terms": final,
-            "auto": keep + [c["term"] for c in added],
-            "tokens": prompt_tokens(tokenizer, final) if tokenizer else None,
+            "auto": [t for t in final if t in keep or t in added_terms], "stats": stats, "scores": scores,
+            "pinned": [t for t in final if any(t.lower() == p.lower() for p in pinned)],
+            "in_prompt": final[:fitted] if tokenizer else None, "out_of_prompt": final[fitted:] if tokenizer else [],
+            "tokens": prompt_tokens(tokenizer, final[:fitted]) if tokenizer else None,
             "mine_tokens": prompt_tokens(tokenizer, mine) if tokenizer else None}
+
+
+def describe(result: dict) -> list[str]:
+    """The new order for the log and the console: what is in the prompt, what is out."""
+    scores = result["scores"]
+    label = lambda t: f"{t} ({scores.get(t.lower(), 0):.1f})"
+    lines = []
+    if result["in_prompt"] is not None:
+        lines.append(f"in the prompt ({len(result['in_prompt'])} terms, {result['tokens']} of {PROMPT_TERM_BUDGET} tokens): "
+                     + ", ".join(label(t) for t in result["in_prompt"]))
+        lines.append("out of the prompt: " + (", ".join(label(t) for t in result["out_of_prompt"]) or "none"))
+    else:
+        lines.append("order: " + ", ".join(label(t) for t in result["terms"]))
+    return lines
 
 
 # --- Commands -----------------------------------------------------------------------------
@@ -369,18 +582,18 @@ def remove_replacement(state: Path, dictionary: Path, phrase: str, dry_run: bool
     return True
 
 
-def show(dictionary: Path) -> None:
-    data = read_json(dictionary, {})
-    auto = set(data.get("auto_terms", []))
-    print(f"{dictionary}\n\nTerms (A = added automatically):")
-    for term in data.get("terms", []):
-        print(f"  {'A' if term in auto else ' '} {term}")
-    print("\nReplacements:")
-    for key, value in data.get("replacements", {}).items():
-        print(f"    {key} → {value}")
+def stats_path(state: Path) -> Path:
+    return state / STATS
 
 
-def update(args, state: Path, dictionary: Path, history: Path) -> int:
+def write_stats(state: Path, stats: dict) -> None:
+    path = stats_path(state)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(stats, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    os.replace(temp, path)
+
+
+def prepare(args, state: Path, dictionary: Path, history: Path):
     if not history.exists():
         raise RuntimeError(f"{history} not found: turn on 'Keep a history of dictations'")
     data = read_json(dictionary, None)
@@ -391,24 +604,55 @@ def update(args, state: Path, dictionary: Path, history: Path) -> int:
     except (OSError, RuntimeError, KeyError, json.JSONDecodeError) as error:
         tokenizer = None
         print(f"cannot measure the prompt, so nothing will be added: {error}")
-    patterns = read_blocklist(state)
-    result = plan(data, recent_texts(history, args.days), patterns, tokenizer, args)
+    result = plan(data, read_rows(history), read_blocklist(state), tokenizer, args, read_json(stats_path(state), {}))
+    return data, result, tokenizer
 
+
+def show(args, state: Path, dictionary: Path, history: Path) -> None:
+    data, result, tokenizer = prepare(args, state, dictionary, history)
+    current = [t for t in data.get("terms", []) if isinstance(t, str)]
+    auto, pinned = set(data.get("auto_terms", [])), {p.lower() for p in data.get("pinned", []) if isinstance(p, str)}
+    inside_prompt = set(current[: fitting(tokenizer, current)]) if tokenizer else set()
+    entries = result["stats"]["terms"]
+    print(f"{dictionary}\n\nTerms in the file's order (P pinned, A added automatically; in = in the prompt now).")
+    print("Score = mentions x1 (x2 with replacements) + errors x4, halving every 30 days.")
+    print(f"  {'':2} {'':3} {'score':>7} {'said':>6} {'wrong':>6}  term")
+    for term in data.get("terms", []):
+        entry = entries.get(term.lower(), {})
+        marks = ("P" if term.lower() in pinned else " ") + ("A" if term in auto else " ")
+        where = "in " if term in inside_prompt else "   " if tokenizer else "?  "
+        print(f"  {marks} {where} {result['scores'].get(term.lower(), 0):7.2f} {entry.get('mentions', 0):6.1f} {entry.get('errors', 0):6.1f}  {term}")
+    if result["terms"] != data.get("terms", []):
+        print("\nThe next run reorders them; --dry-run shows how.")
+    print("\nReplacements:")
+    for key, value in data.get("replacements", {}).items():
+        print(f"    {key} → {value}")
+
+
+def update(args, state: Path, dictionary: Path, history: Path) -> int:
+    data, result, _ = prepare(args, state, dictionary, history)
     for term, count, why in result["dropped"]:
         print(f"{'would drop' if args.dry_run else 'drop'} {term} ({why})")
     for c in result["added"]:
         print(f"{'would add' if args.dry_run else 'add'} {c['term']} ({c['count']} times in {args.days} days, {c['kind']})")
     for c, why in result["skipped"]:
-        print(f"not added: {c['term']} ({c['count']} times, {c['kind']}): {why}")
+        detail = f", score {c['score']:.1f}" if "score" in c else ""
+        print(f"not added: {c['term']} ({c['count']} times, {c['kind']}{detail}): {why}")
     if result["tokens"] is not None:
-        print(f"prompt: {result['tokens']} of {PROMPT_TERM_BUDGET} tokens; your own terms take {result['mine_tokens']}")
-        if result["mine_tokens"] > PROMPT_TERM_BUDGET:
-            print("your own terms alone are over the budget: the app ignores the last of them")
-    changed = result["terms"] != data.get("terms", []) or result["auto"] != data.get("auto_terms", [])
+        print(f"prompt: {result['tokens']} of {PROMPT_TERM_BUDGET} tokens; your own terms would take {result['mine_tokens']}")
+    order_changed = result["terms"] != data.get("terms", [])
+    changed = order_changed or result["auto"] != data.get("auto_terms", [])
+    if changed:
+        print(("would order" if args.dry_run else "order") + " the terms:")
+    for line in describe(result):
+        print("  " + line)
     if not changed:
         print("no change")
-    if args.dry_run or not changed:
-        if not args.dry_run and not args.quiet_log:
+    if args.dry_run:
+        return 0
+    write_stats(state, result["stats"])
+    if not changed:
+        if not args.quiet_log:
             log_change(state, f"daily update: no change ({len(result['terms'])} terms, {len(result['auto'])} automatic)")
         return 0
     data["terms"] = result["terms"]
@@ -422,14 +666,17 @@ def update(args, state: Path, dictionary: Path, history: Path) -> int:
     for c in result["added"]:
         log_change(state, f"added {c['term']} ({c['count']} times in {args.days} days)")
     for c, why in result["skipped"]:
-        log_change(state, f"not added {c['term']} ({c['count']} times): {why}")
+        log_change(state, f"not added {c['term']} ({c['count']} times" + (f", score {c['score']:.1f}" if "score" in c else "") + f"): {why}")
+    if order_changed:
+        for line in describe(result):
+            log_change(state, "reordered by usefulness: " + line)
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Add frequent Latin-script names from the history to dictionary.json.")
+    parser = argparse.ArgumentParser(description="Order dictionary.json's terms by usefulness and add frequent Latin-script names from the history.")
     parser.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
-    parser.add_argument("--list", action="store_true", help="show the terms and replacements")
+    parser.add_argument("--list", action="store_true", help="show the terms with their scores, and the replacements")
     parser.add_argument("--remove", action="append", default=[], metavar="WORD", help="remove a term and block it from coming back")
     parser.add_argument("--remove-replacement", action="append", default=[], metavar="PHRASE", help="remove a replacement")
     parser.add_argument("--state", type=Path, help="LocalSTT's data folder (default %%APPDATA%%\\LocalSTT)")
@@ -445,7 +692,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         state, dictionary, history = locate(args)
         if args.list:
-            show(dictionary)
+            show(args, state, dictionary, history)
             return 0
         if args.remove or args.remove_replacement:
             ok = all([remove_term(state, dictionary, w, args.dry_run) for w in args.remove]
