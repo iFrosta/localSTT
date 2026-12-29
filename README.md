@@ -471,7 +471,8 @@ rather than the way they are written. `dictionary.json` addresses both:
   nothing between dictations. Whisper reads about 220 tokens of prompt; the term list
   may take 176 of them and sits at the start of every 30-second window, ahead of the
   text already transcribed, so a long dictation does not push it out. Order the list
-  by importance: terms past the budget are left out from the end, and the log names
+  by importance (the [daily update](#daily-update) does it for you): terms past the
+  budget are left out from the end, and the log names
   how many when you cross the line. When Russian is being recognised the list is
   introduced in Russian, which nudges Whisper to keep the names in Latin letters
   inside Russian text. A term that another one holds as a whole word (`Claude` in
@@ -505,22 +506,49 @@ so the daily update below never adds it again. From a terminal the same is
 ### Daily update
 
 `update_dictionary_terms.py` keeps the term list in step with what you dictate. Once a
-day it reads the last 7 days of history (what LocalSTT keeps by default) and adds, after your own terms, Latin-script
-names that came up at least 5 times in at least 3 dictations: acronyms (`RPC`), words
-with digits or inner capitals (`USB3`, `SyncDev`) and names written with a capital in
-the middle of a sentence. Ordinary lower-case words, anything in the blocklist, and
-Latin spellings of a Russian word (`Zabral` for `забрал`) are skipped. Your own terms
-are never moved or removed; the ones it added are listed under `auto_terms` and go
-again once they are said less than twice in 7 days. Replacements are never added. A
-term goes in only if the whole list still fits the 176 prompt tokens kept for it, as
-the model's own tokenizer counts them, so the app never drops one.
+day it puts the terms in order of usefulness, so the 176 prompt tokens go to the words
+you say and the ones Whisper gets wrong, and adds Latin-script names that came up at
+least 5 times in at least 3 dictations of the last 7 days: acronyms (`RPC`), words with
+digits or inner capitals (`USB3`, `SyncDev`) and names written with a capital in the
+middle of a sentence. Ordinary lower-case words, anything in the blocklist, and Latin
+spellings of a Russian word (`Zabral` for `забрал`) are skipped. Replacements are never
+added.
+
+Each term's score comes from the history, and is kept in
+`%APPDATA%\LocalSTT\term-stats.json` so it remembers more than the 7 days of history:
+every dictation is counted once, and everything counted halves every 30 days.
+
+- **A mention** (the term in the recognised text) is worth 1.
+- **A mention of a term you have replacements for** is worth 2. You wrote them because
+  Whisper gets the word wrong, and the history keeps only the corrected text, so some of
+  those mentions are fixed mishearings.
+- **An error** is worth 4: a form of the term that Whisper wrote and nothing fixed. That
+  is a Cyrillic word that sounds like it (`коммит` for commit, `пиары` for PR, as
+  `suggest_dictionary_terms.py` finds them) or a Latin spelling that sounds the same but
+  is written differently (`Claud`). The prompt is what keeps Whisper from mangling a
+  word, so a term it keeps getting wrong gains more from a place than one it always
+  spells right. Terms of several words, and short ones like `git`, have no error signal.
+
+Terms listed under `"pinned"` in `dictionary.json` stay first, in that order, whatever
+their score; add them by hand. The rest follow by score, ties in their current order, so
+terms you have not said lately sink to the end. Your own terms are never removed: one
+that sinks past the budget stays in the file and can come back. The ones it added are
+listed under `auto_terms`, compete in the same ranking, go in only if they land inside
+the budget, and go again once they are said less than twice in 7 days. The budget is
+measured with the model's own tokenizer, as the app measures it, and a term another one
+contains as a whole word (`Claude` in `Claude Code`) is still said once.
+`Settings → Dictionary` lists the terms in this order but does not mark where the
+budget ends; `--list` does.
 
 Before each write `dictionary.json` is copied to `dictionary-backups\`, and every
 change goes to `dictionary-changes.log`, both in `%APPDATA%\LocalSTT`. The app re-reads
 the file before each dictation, so nothing needs restarting. It runs in WSL (python3);
 `.\install-dictionary-update.ps1` schedules it daily at 13:00, a missed day runs at the
 next sign-in, and `.\install-dictionary-update.ps1 -Remove` turns it off.
-`python3 update_dictionary_terms.py --dry-run` shows what the next run would change.
+`python3 update_dictionary_terms.py --dry-run` shows what the next run would change and
+the new order, split at the budget; `--list` shows every term's score, how often it was
+said and got wrong, and whether it is in the prompt now. Each reorder is logged the same
+way: the terms in the prompt and the ones out of it, with their scores.
 
 ---
 
