@@ -557,7 +557,9 @@ python3 eval_benchmark.py --live                             # через жив
 то же отдельно для английских терминов внутри русской речи (слова латиницей) и скорость.
 Whisper запускается через `localstt-cli.exe --transcribe-list` с вашим словарём и
 настройками, не трогая `config.json` и историю. Другие модели (GigaAM, Parakeet, ...)
-подключаются небольшой программой в своём venv: см. [eval_adapters](eval_adapters/README.md).
+подключаются небольшой программой в своём venv: см. [eval_adapters](eval_adapters/README.md)
+(адаптеры для GigaAM-v4, TinyASR и parakeet и `compare_report.py`: HTML-отчёт, где все
+модели рядом на каждой записи, отмеченной или нет).
 
 ---
 
