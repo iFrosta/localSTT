@@ -60,3 +60,9 @@ native/test-state/
 native/*.obj
 native/ct2-probe/
 native/test-ui-state/
+
+# eval_adapters/tinyasr: build output and the tinyasr checkout it builds against
+eval_adapters/tinyasr/target/
+eval_adapters/tinyasr/tinyasr-src
+eval_adapters/tinyasr/Cargo.lock
+eval_adapters/tinyasr/models/
