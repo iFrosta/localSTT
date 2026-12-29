@@ -1,0 +1,18 @@
+[package]
+name = "tinyasr-eval"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Runs tinyasr (Telegram's TinyASR) over WAV files for LocalSTT's eval_benchmark.py"
+
+# The tinyasr on crates.io (0.1.0) is older than the model files: build against a checkout
+# of github.com/dkaraush/tinyasr in ./tinyasr-src (tested at c2e03f2, library version 10).
+# The repository holds every language's model (~2 GB): a sparse clone takes only en-ru-uk.
+# See ../README.md.
+[dependencies]
+tinyasr = { path = "tinyasr-src" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

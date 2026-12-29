@@ -581,7 +581,9 @@ It reports word and character error rates (case, punctuation and ё ignored), th
 for English terms inside Russian speech (words in Latin script), and speed. Whisper runs
 through `localstt-cli.exe --transcribe-list`, with your dictionary and settings and
 without touching `config.json` or the history. Other models (GigaAM, Parakeet, ...) plug
-in as a small program in their own venv: see [eval_adapters](eval_adapters/README.md).
+in as a small program in their own venv: see [eval_adapters](eval_adapters/README.md)
+(adapters for GigaAM-v4, TinyASR and parakeet, and `compare_report.py`, a side-by-side
+HTML report of all of them on every recording, checked or not).
 
 ---
 
